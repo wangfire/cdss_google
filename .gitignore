@@ -1,0 +1,16 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.suo
+artifacts/
+codegraph/
+output/
+outputs/
+*.log
+~$*
+肩关节切断
+src/ICD.Engine.Api/appsettings.Development.json
+*.local.json
+TestResults/

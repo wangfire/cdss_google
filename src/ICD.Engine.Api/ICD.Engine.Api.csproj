@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Serilog.AspNetCore" Version="11.0.1" />
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="11.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ICD.Engine.Domain\ICD.Engine.Domain.csproj" />
+    <ProjectReference Include="..\ICD.Engine.Application\ICD.Engine.Application.csproj" />
+    <ProjectReference Include="..\ICD.Engine.Parsing\ICD.Engine.Parsing.csproj" />
+    <ProjectReference Include="..\ICD.Engine.Matching\ICD.Engine.Matching.csproj" />
+    <ProjectReference Include="..\ICD.Engine.Rules\ICD.Engine.Rules.csproj" />
+    <ProjectReference Include="..\ICD.Engine.AI\ICD.Engine.AI.csproj" />
+    <ProjectReference Include="..\ICD.Engine.Infrastructure\ICD.Engine.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

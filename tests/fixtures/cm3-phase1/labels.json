@@ -1,0 +1,16 @@
+[
+  {"recordId":"SIM-R01","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"腹腔镜下胆囊全部切除术","start":15,"length":11,"codes":[],"performed":false},{"name":"腹腔镜下胆囊部分切除术","start":36,"length":11,"codes":["51.24"],"paths":[[2695,2696,2697]]},{"name":"腹腔镜下肝活组织检查","start":53,"length":11,"codes":["50.14"],"paths":[[5294,5366,5368]]}]},
+  {"recordId":"SIM-R02","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"腹腔镜下胆囊全部切除术","start":15,"length":11,"codes":[],"performed":false},{"name":"腹腔镜下胆囊部分切除术","start":36,"length":11,"codes":["51.24"],"paths":[[2695,2696,2697]]}]},
+  {"recordId":"SIM-R03","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"腹腔镜下胆囊全部切除术","start":15,"length":11,"codes":[],"performed":false},{"name":"腹腔镜下胆囊部分切除术","start":36,"length":11,"codes":["51.24"],"paths":[[2695,2696,2697]]},{"name":"腹腔镜下肝活组织检查","start":55,"length":10,"codes":[],"performed":false}]},
+  {"recordId":"SIM-R04","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"腹腔镜下肝活组织检查","start":15,"length":10,"codes":["50.14"],"paths":[[5294,5366,5368]]}]},
+  {"recordId":"SIM-R05","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"胆囊缝合术","start":15,"length":5,"codes":["51.91"],"paths":[[2689]]},{"name":"胆囊固定术","start":21,"length":5,"codes":[],"performed":false}]},
+  {"recordId":"SIM-R06","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"胆囊固定术","start":15,"length":5,"codes":["51.99"],"paths":[[2690]]}]},
+  {"recordId":"SIM-R07","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"泪腺切开术","start":15,"length":5,"codes":["09.0"],"paths":[[7263]]},{"name":"睑切除术","start":1194,"length":4,"codes":["08.20"],"paths":[[5999]]}]},
+  {"recordId":"SIM-R08","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"腹腔镜下肝活组织检查","start":15,"length":10,"codes":["50.14"],"paths":[[5294,5366,5368]]}]},
+  {"recordId":"SIM-R09","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"腹腔镜下胆囊部分切除术","start":15,"length":11,"codes":["51.24"],"paths":[[2695,2696,2697]]}]},
+  {"recordId":"SIM-R10","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"睑切除术","start":15,"length":4,"codes":["08.20"],"paths":[[5999]]}]},
+  {"recordId":"SIM-R11","split":"dev","scope":"codes","version":"CM3","operations":[{"name":"","codes":["09.0"]},{"name":"","codes":["08.20"]}]},
+  {"recordId":"SIM-R12","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"胆囊缝合术","start":15,"length":5,"codes":["51.91"],"paths":[[2689]]}]},
+  {"recordId":"SIM-R13","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"腹腔镜下肝活组织检查","start":23,"length":10,"codes":["50.14"],"paths":[[5294,5366,5368]]}]},
+  {"recordId":"SIM-R14","split":"dev","scope":"operations","version":"CM3","operations":[{"name":"腹腔镜下胆囊全部切除术","start":15,"length":11,"codes":["51.23"],"paths":[[2695,2698,2699]]}]}
+]

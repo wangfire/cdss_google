@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "cm3-terminology-alias-registry-v1",
+  "registryVersion": "1.0.0",
+  "entries": [
+    {
+      "id": "CM3-TERM-BIOPSY",
+      "version": 1,
+      "status": "approved",
+      "ruleKind": "DirectRouteNeutralOrganBiopsy",
+      "alias": "活检",
+      "canonical": "活组织检查",
+      "english": "Biopsy",
+      "provenance": {
+        "publisher": "Regenstrief Institute",
+        "recordId": "LP20669-5",
+        "url": "https://loinc.org/LP20669-5",
+        "version": "2.80",
+        "releasedOn": "2025-02-26",
+        "language": "zh-CN"
+      },
+      "license": {
+        "name": "LOINC License",
+        "url": "https://loinc.org/license",
+        "attribution": "Regenstrief Institute, Inc. and the LOINC Committee"
+      }
+    }
+  ]
+}

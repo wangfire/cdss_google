@@ -1,0 +1,16 @@
+[
+  {"recordId":"SIM-R01","operations":[{"name":"腹腔镜下胆囊部分切除术","start":36,"length":11,"candidates":[{"code":"51.24","path":[2695,2696,2697]}]},{"name":"腹腔镜下肝活组织检查","start":53,"length":11,"candidates":[{"code":"50.14","path":[5294,5366,5368]}]}]},
+  {"recordId":"SIM-R02","operations":[{"name":"腹腔镜下胆囊部分切除术","start":36,"length":11,"candidates":[{"code":"51.24","path":[2695,2696,2697]}]}]},
+  {"recordId":"SIM-R03","operations":[{"name":"腹腔镜下胆囊部分切除术","start":36,"length":11,"candidates":[{"code":"51.24","path":[2695,2696,2697]}]},{"name":"腹腔镜下肝活组织检查","start":55,"length":10,"candidates":[{"code":"50.14","path":[5294,5366,5368]}]}]},
+  {"recordId":"SIM-R04","operations":[],"reason":"模拟漏提同次住院的第二场手术"},
+  {"recordId":"SIM-R05","operations":[{"name":"胆囊缝合术","start":15,"length":5,"candidates":[{"code":"51.91","path":[2689]}]}]},
+  {"recordId":"SIM-R06","operations":[{"name":"胆囊固定术","start":15,"length":5,"candidates":[{"code":"51.99","path":[2690]}]},{"name":"胆囊固定术","start":29,"length":5,"candidates":[{"code":"51.99","path":[2690]}]}]},
+  {"recordId":"SIM-R07","operations":[{"name":"泪腺切开术","start":15,"length":5,"candidates":[{"code":"09.0","path":[7263]}]}]},
+  {"recordId":"SIM-R08","operations":[{"name":"腹腔镜下肝活组织检查","start":15,"length":10,"candidates":[{"code":"50.11","path":[5294,5366]},{"code":"50.12","path":[5294,5366,5372]},{"code":"50.13","path":[5294,5366,5369,5370]},{"code":"51.91","path":[2689]},{"code":"51.99","path":[2690]},{"code":"50.14","path":[5294,5366,5368]}]}]},
+  {"recordId":"SIM-R09","operations":[{"name":"腹腔镜下胆囊部分切除术","start":15,"length":11,"candidates":[{"code":"51.24","path":[2695,2698,2697]}]}]},
+  {"recordId":"SIM-R10","operations":[{"name":"睑切除术","start":15,"length":4,"candidates":[{"code":"08.20","path":[5999]}],"complete":false,"reason":"模拟达到访问上限，仍有分支未遍历"}]},
+  {"recordId":"SIM-R11","operations":[{"name":"泪腺切开术","start":15,"length":5,"candidates":[{"code":"09.0","path":[7263]}]},{"name":"睑切除术","start":21,"length":4,"candidates":[{"code":"08.20","path":[5999]}]}]},
+  {"recordId":"SIM-R12","operations":[{"name":"胆囊缝合术","start":15,"length":5,"candidates":[{"code":"51.91","path":[2689]}]}]},
+  {"recordId":"SIM-R13","operations":[{"name":"腹腔镜下肝活组织检查","start":23,"length":10,"candidates":[{"code":"50.14","path":[5294,5366,5368]}]}]},
+  {"recordId":"SIM-R14","operations":[{"name":"腹腔镜下胆囊全部切除术","start":15,"length":11,"candidates":[{"code":"51.24","path":[2695,2696,2697]}]}]}
+]

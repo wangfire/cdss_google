@@ -1,0 +1,24 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\ICD.Engine.Domain\ICD.Engine.Domain.csproj" />
+    <ProjectReference Include="..\ICD.Engine.Application\ICD.Engine.Application.csproj" />
+    <ProjectReference Include="..\ICD.Engine.Parsing\ICD.Engine.Parsing.csproj" />
+    <ProjectReference Include="..\ICD.Engine.Matching\ICD.Engine.Matching.csproj" />
+    <ProjectReference Include="..\ICD.Engine.Rules\ICD.Engine.Rules.csproj" />
+    <ProjectReference Include="..\ICD.Engine.Infrastructure\ICD.Engine.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.15" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

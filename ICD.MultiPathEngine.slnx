@@ -1,0 +1,19 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ICD.Engine.AI/ICD.Engine.AI.csproj" />
+    <Project Path="src/ICD.Engine.Api/ICD.Engine.Api.csproj" />
+    <Project Path="src/ICD.Engine.Application/ICD.Engine.Application.csproj" />
+    <Project Path="src/ICD.Engine.Domain/ICD.Engine.Domain.csproj" />
+    <Project Path="src/ICD.Engine.ImportCli/ICD.Engine.ImportCli.csproj" />
+    <Project Path="src/ICD.Engine.Infrastructure/ICD.Engine.Infrastructure.csproj" />
+    <Project Path="src/ICD.Engine.Matching/ICD.Engine.Matching.csproj" />
+    <Project Path="src/ICD.Engine.Parsing/ICD.Engine.Parsing.csproj" />
+    <Project Path="src/ICD.Engine.Rules/ICD.Engine.Rules.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ICD.Engine.IntegrationTests/ICD.Engine.IntegrationTests.csproj" />
+    <Project Path="tests/ICD.Engine.PerformanceTests/ICD.Engine.PerformanceTests.csproj" />
+    <Project Path="tests/ICD.Engine.RuleTests/ICD.Engine.RuleTests.csproj" />
+    <Project Path="tests/ICD.Engine.UnitTests/ICD.Engine.UnitTests.csproj" />
+  </Folder>
+</Solution>

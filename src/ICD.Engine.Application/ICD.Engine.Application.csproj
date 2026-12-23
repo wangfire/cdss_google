@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <EmbeddedResource Include="VolumeOneInfections.tsv" LogicalName="VolumeOneInfections.tsv" />
+    <EmbeddedResource Include="VolumeOneTabularTitles.tsv" LogicalName="VolumeOneTabularTitles.tsv" />
+    <ProjectReference Include="..\ICD.Engine.Domain\ICD.Engine.Domain.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

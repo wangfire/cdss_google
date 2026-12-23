@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ICD-10 多策略多路径智能匹配引擎 · 演示工作台</title>
+  <link rel="stylesheet" href="/css/app.css?v=20261206d" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="brand-mark">ICD</div>
+      <div>
+        <h1>ICD-10 多策略多路径智能匹配引擎</h1>
+        <p class="brand-sub">Stage 1 第一卷索引全路径追溯 &amp; Stage 2 国临 V2.0 二段式落码工作台</p>
+      </div>
+    </div>
+    <div class="topbar-status">
+      <span id="healthBadge" class="status-pill status-neutral">
+        <span class="dot"></span>
+        <span>服务检测中...</span>
+      </span>
+      <span id="datasetBadge" class="status-pill status-info">知识库加载中...</span>
+      <button id="btnOpenSearch" class="btn btn-ghost btn-sm" type="button">检索索引树</button>
+      <button id="btnToggleJson" class="btn btn-ghost btn-sm" type="button" disabled>原始 JSON</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 输入与上下文工作区 -->
+    <section class="card hero-card">
+      <form id="matchForm" class="search-row">
+        <div class="input-wrap">
+          <label for="diagnosisInput" class="sr-only">输入临床诊断名称</label>
+          <input
+            id="diagnosisInput"
+            type="text"
+            placeholder="请输入任意临床诊断名称，例如：药物过量引起的局部过敏、急性阑尾炎、伤寒并发支气管炎..."
+            autocomplete="off"
+            value="药物过量引起的局部过敏"
+          />
+        </div>
+        <button id="btnMatch" class="btn btn-primary" type="submit">
+          <span class="btn-label">解析并匹配索引链路</span>
+        </button>
+      </form>
+
+      <div class="preset-bar">
+        <span class="preset-label">典型病例直达：</span>
+        <div id="presetList" class="preset-list"></div>
+      </div>
+
+      <details class="options-panel">
+        <summary>患者上下文 &amp; 引擎运行选项</summary>
+        <div class="options-grid">
+          <label class="field">
+            <span>年龄组 (AgeGroup)</span>
+            <select id="optAgeGroup">
+              <option value="">不指定</option>
+              <option value="Adult">成人 (Adult)</option>
+              <option value="Newborn">新生儿 (Newborn)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>性别 (Sex)</span>
+            <select id="optSex">
+              <option value="">不指定</option>
+              <option value="M">男 (M)</option>
+              <option value="F">女 (F)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>就诊类型 (Encounter)</span>
+            <select id="optEncounter">
+              <option value="">不指定</option>
+              <option value="Inpatient">住院 (Inpatient)</option>
+              <option value="Outpatient">门诊 (Outpatient)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>最大主导词数</span>
+            <input id="optMaxLead" type="number" min="1" max="20" value="8" />
+          </label>
+          <label class="checkbox-field">
+            <input id="optDrillDown" type="checkbox" checked />
+            <span>启用国临 V2.0 下钻</span>
+          </label>
+          <label class="checkbox-field">
+            <input id="optCrossCheck" type="checkbox" checked />
+            <span>启用临床版核查预警</span>
+          </label>
+          <label class="checkbox-field">
+            <input id="optIncludeAlt" type="checkbox" checked />
+            <span>包含替代路径 (Alternative)</span>
+          </label>
+          <label class="checkbox-field">
+            <input id="optIncludeSuspect" type="checkbox" checked />
+            <span>包含存疑/拦截路径 (Suspect/Rejected)</span>
+          </label>
+        </div>
+      </details>
+
+      <!-- 执行摘要状态条 -->
+      <div id="summaryStrip" class="summary-strip hidden">
+        <div class="summary-item">
+          <span class="summary-k">请求裁决状态</span>
+          <span id="sumRequestStatus" class="badge">-</span>
+        </div>
+        <div class="summary-item">
+          <span class="summary-k">路由策略</span>
+          <span id="sumStrategy" class="mono">-</span>
+        </div>
+        <div class="summary-item">
+          <span class="summary-k">匹配流水号 (MatchId)</span>
+          <span id="sumMatchId" class="mono small-mono">-</span>
+        </div>
+        <div class="summary-item">
+          <span class="summary-k">候选编码组</span>
+          <span id="sumGroupCount" class="mono">-</span>
+        </div>
+        <div class="summary-item">
+          <span class="summary-k">需人工复核</span>
+          <span id="sumManualFlag">-</span>
+        </div>
+        <div class="summary-item">
+          <span class="summary-k">端到端耗时</span>
+          <span id="sumDuration" class="mono highlight-ms">-</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 临床版跨版本预警 / 人工复核提示 -->
+    <div id="globalAlertBox" class="alert-stack hidden"></div>
+
+    <!-- 空态引导 -->
+    <section id="emptyState" class="card empty-state">
+      <h2>输入诊断或点击上方典型病例，实时穿透 P1–P6 解析与第1卷索引树</h2>
+      <p>系统直接读取进程内只读内存快照（51,268 个索引节点 + 5,279 条转引边 + 35,867 条国临 V2.0 编码），支持任意诊断组合的多路径并发检索、转引溯源与二段式落码。</p>
+    </section>
+
+    <!-- 主工作区：左 P1-P6 语义解析，右 多路径树 + 临床版2.0 -->
+    <div id="workspaceGrid" class="workspace-grid hidden">
+      <!-- 左栏：诊断语义结构化要素解析 -->
+      <section class="card panel-parse">
+        <div class="panel-header">
+          <div>
+            <h2>① 诊断语义结构化解析 (P1–P6)</h2>
+            <p class="panel-sub">实体定位着色 · 6态检查证据 · 语义关系网 · 修饰词流转</p>
+          </div>
+          <span id="parseConfidenceBadge" class="badge badge-info">置信度 -</span>
+        </div>
+
+        <div class="subblock">
+          <div class="subblock-title">原文实体着色视图 <span id="normInputTag" class="mono muted"></span></div>
+          <div id="highlightedText" class="highlighted-text"></div>
+        </div>
+
+        <div class="subblock">
+          <div class="subblock-title">结构化语义要素 (<span id="entityCount">0</span>)</div>
+          <div id="entityList" class="entity-grid"></div>
+        </div>
+
+        <div class="subblock">
+          <div class="subblock-title">检查/证实证据 (6 态)</div>
+          <div id="testEvidenceList" class="chip-list"></div>
+        </div>
+
+        <div class="subblock">
+          <div class="subblock-title">诊断语义关系 (Relations)</div>
+          <div id="relationList" class="relation-list"></div>
+        </div>
+
+        <div class="subblock">
+          <div class="subblock-title">P6 修饰词消耗与缺失维度追踪</div>
+          <div id="modifierFlow" class="modifier-flow"></div>
+          <div id="missingDimList" class="chip-list mt-8"></div>
+          <div id="parseMessages" class="message-list mt-8"></div>
+        </div>
+      </section>
+
+      <!-- 右栏：第一卷索引匹配链路 + 第二段临床版推荐 -->
+      <section class="card panel-results">
+        <div class="panel-header">
+          <div>
+            <h2>② 第一卷索引匹配链路 &amp; 国临 V2.0 推荐</h2>
+            <p class="panel-sub">多主导词并发 · 虚线转引跳板可追溯 · 点击任意 [SourceId] 查看完整树节点详情</p>
+          </div>
+          <div class="filter-pills" id="bucketFilter">
+            <button type="button" class="filter-btn active" data-filter="all">全部候选</button>
+            <button type="button" class="filter-btn" data-filter="active">有效 / 待规则</button>
+            <button type="button" class="filter-btn" data-filter="suspect">存疑 / 排除</button>
+          </div>
+        </div>
+
+        <div id="candidateList" class="candidate-list"></div>
+      </section>
+    </div>
+
+    <!-- 底部：人工复核闭环 -->
+    <section id="reviewPanel" class="card review-panel hidden">
+      <div class="panel-header">
+        <div>
+          <h2>③ 人工复核与语料闭环 (ManualReviewRecord)</h2>
+          <p class="panel-sub">将本次推荐落库审核，或修订最终亚目码 / 国临 V2.0 编码并反哺评测语料库</p>
+        </div>
+        <button id="btnRefreshReviews" class="btn btn-ghost btn-sm" type="button">刷新复核历史</button>
+      </div>
+
+      <div class="review-layout">
+        <form id="reviewForm" class="review-form">
+          <div class="form-grid">
+            <label class="field">
+              <span>复核动作 (ReviewAction)</span>
+              <select id="revAction">
+                <option value="Confirm">Confirm（确认引擎推荐）</option>
+                <option value="Override">Override（人工修订改判）</option>
+                <option value="Reject">Reject（驳回全部推荐）</option>
+                <option value="MarkRuleNeeded">MarkRuleNeeded（需补充第一卷规则）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>复核前亚目编码</span>
+              <input id="revBeforeSubcat" type="text" placeholder="例如 T50.9" />
+            </label>
+            <label class="field">
+              <span>最终确认亚目编码</span>
+              <input id="revAfterSubcat" type="text" placeholder="例如 T50.9" />
+            </label>
+            <label class="field">
+              <span>复核前国临 V2.0 编码</span>
+              <input id="revBeforeClinical" type="text" placeholder="例如 T50.900" />
+            </label>
+            <label class="field">
+              <span>最终确认国临 V2.0 编码</span>
+              <input id="revAfterClinical" type="text" placeholder="例如 T50.900" />
+            </label>
+            <label class="field">
+              <span>复核专家</span>
+              <input id="revReviewer" type="text" value="DemoCoder" />
+            </label>
+          </div>
+          <label class="field mt-8">
+            <span>涉及索引节点 SourceId（逗号分隔）</span>
+            <input id="revSourceIds" type="text" placeholder="例如 58, 39606, 49725" />
+          </label>
+          <label class="field mt-8">
+            <span>复核依据说明 (Rationale)</span>
+            <textarea id="revRationale" rows="2" placeholder="填写编码依据、第一卷核对意见或改判说明..."></textarea>
+          </label>
+          <div class="review-actions">
+            <label class="checkbox-field">
+              <input id="revExportCorpus" type="checkbox" checked />
+              <span>标记用于标准语料导出 (UsedForCorpusExport)</span>
+            </label>
+            <button id="btnSubmitReview" class="btn btn-primary" type="submit">提交复核记录到 SQL Server</button>
+          </div>
+          <div id="reviewSubmitFeedback" class="feedback-msg"></div>
+        </form>
+
+        <div class="review-history">
+          <div class="subblock-title">当前 MatchId 复核记录</div>
+          <div id="reviewHistoryList" class="history-list">
+            <div class="muted">暂无复核记录</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 索引节点树详情弹窗 -->
+  <div id="nodeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="nodeModalTitle">
+    <div class="modal-backdrop" data-close="nodeModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="nodeModalTitle">索引节点详情</h3>
+          <p id="nodeModalSub" class="panel-sub mono">-</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-close="nodeModal">关闭</button>
+      </div>
+      <div id="nodeModalBody" class="modal-body">加载中...</div>
+    </div>
+  </div>
+
+  <!-- 索引关键词搜索弹窗 -->
+  <div id="searchModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="searchModalTitle">
+    <div class="modal-backdrop" data-close="searchModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h3 id="searchModalTitle">第一卷索引树实时检索</h3>
+          <p class="panel-sub">在 51,268 个结构化索引节点中模糊搜索关键词，点击查看祖先路径与子节点</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-close="searchModal">关闭</button>
+      </div>
+      <div class="modal-body">
+        <form id="indexSearchForm" class="search-row">
+          <input id="indexSearchInput" type="text" placeholder="输入疾病名、部位、主导词或编码，例如：过敏、阑尾炎、T50.9..." />
+          <button class="btn btn-primary" type="submit">检索</button>
+        </form>
+        <div id="indexSearchResults" class="search-results mt-12"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 原始 JSON 抽屉弹窗 -->
+  <div id="jsonModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="jsonModalTitle">
+    <div class="modal-backdrop" data-close="jsonModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="jsonModalTitle">原始 API 响应 JSON</h3>
+          <p class="panel-sub">POST /api/v1/icd/match</p>
+        </div>
+        <div class="btn-group">
+          <button id="btnCopyJson" type="button" class="btn btn-ghost btn-sm">复制 JSON</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-close="jsonModal">关闭</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <pre id="rawJsonPre" class="json-pre"></pre>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/app.js?v=20261206d"></script>
+</body>
+</html>
