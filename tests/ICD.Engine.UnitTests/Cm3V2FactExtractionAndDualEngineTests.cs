@@ -516,6 +516,46 @@ public sealed class Cm3V2FactExtractionAndDualEngineTests
         lapRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "50.14");
     }
 
+    [Fact]
+    public async Task Grounder_SpanAmbiguousAction_StillGroundsApproachFromCandidateSentencesAndHits4701()
+    {
+        const string record =
+            "手术名称：腹腔镜下阑尾切除术\n" +
+            "手术经过：常规建立气腹，探查后决定行阑尾切除术，完整切除阑尾。";
+
+        var sessions = Cm3SessionSegmenter.Segment(record);
+        var grounder = new Cm3EvidenceGrounder();
+        var draft = new Cm3OperationDraft(
+            DraftId: "op-app-amb",
+            SessionId: sessions[0].SessionId,
+            Action: new("切除术", "Appendectomy"),
+            Target: new("阑尾", "Appendix"),
+            AnatomicalSite: "阑尾",
+            Subsite: null,
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: "腹腔镜",
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceDrafts: [new("action", "阑尾切除术", "手术经过", Cm3EvidenceRole.DirectExecution)],
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>(),
+            SourceTitleText: "腹腔镜下阑尾切除术");
+
+        var grounded = grounder.VerifyInSessions(record, sessions, [draft]);
+        var fact = grounded.Facts.Should().ContainSingle().Subject;
+        fact.Approach.Should().Be("腹腔镜", "即使 action 出现两次标为 SpanAmbiguous，也不应误杀同句/同场存在的入路");
+        fact.ReviewFlags.Should().NotContain("EvidenceUnverified:approach");
+
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+        var matchRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            fact, grounded.Evidences, RealProvider.Value.GetActiveSnapshot()));
+        matchRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "47.01");
+    }
+
     private static Cm3OperationDraft MakeSingleQuoteDraft(
         string draftId, string sessionId, string action, string quote, string? anchorBefore) =>
         new(

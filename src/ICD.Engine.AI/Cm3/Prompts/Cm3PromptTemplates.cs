@@ -19,6 +19,10 @@ public static class Cm3PromptTemplates
         2. 必须准确判断 executionStatus：实际完成=Performed，部分完成=PartiallyPerformed，中止前已完成=AbortedAfterPartial，被术中改行替代的原计划术式=Superseded，明确取消/未做=NotPerformed，仅拟行=Planned，既往史=Historical，不确定=Uncertain。若术中已中转改变入路（例如由腹腔镜中转开腹），中转之后实施的所有后续操作应记录中转后的实际入路（如 "开腹"），严禁继续沿用已被放弃的原入路。
         3. 正文中明确实施、但标题未列出的独立操作必须抽取；仅标本送检不得虚构独立活检。原文未提及的属性必须填 null（严禁填 "NotSpecified"、"无" 或猜测值）。
         4. 每个操作必须在 evidences 中提供至少一条 field="action" 的证据；每条 quote 必须是 <<<RECORD>>> 原文中原封不动连续出现的逐字中文子串（严禁跨句拼接、严禁改写或加箭头）。如果 targetRaw、anatomicalSite、laterality、extent 或 approach 出现在同一句的前半句或前文，请尽量摘录包含这些属性的完整原文短句，或为该字段额外增加一条对应的逐字证据（如 field="anatomicalSite" / "approach"）。
+        5. 必须严格区分手术独立性 independence，并精简忽略常规流水账，严禁将常规操作步标为 Independent：
+           - 仅需为以下三类操作输出对象：① 独立主手术或独立附加手术（Independent，如阑尾切除术、胆囊切除术、独立肝活检、独立肠修补、独立腹腔脓肿置管引流；仅当无主治疗手术时，单纯诊断性探查才标 Independent）；② 需核实的边界辅助操作（AuxiliaryStep，如粘连松解、腹腔/腹膜冲洗、明显脓液引流）；③ 被术中改行/取消/拟行/既往史的术式。
+           - 对于显而易见的常规流水账步骤（体位、消毒、麻醉、建立气腹、气腹针/套管针/戳卡/分离钳等器械置入与撤出、常规视野探查、分离/离断靶器官系膜、常规电凝止血、结扎残端、标本取出、检查创面无活动性出血、放气、常规逐层缝合关闭手术切口），请直接忽略不要输出对象（若存在边界疑义才输出并标 ComponentStep，且用 PartOfSameProcedure 指向主手术）。
+           - 同一主手术在标题与正文（如“决定行XX术”“完成XX术”）多次提及的，必须合并为同一个操作对象，严禁重复拆成多条。
 
         【1-shot 规范示例】
         输入片段：

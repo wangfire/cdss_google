@@ -557,7 +557,8 @@
     const html = sessions.map((session) => {
       const sessionFacts = facts.filter((f) => f.sessionId === session.sessionId).filter((f) => {
         const m = matchByFact.get(f.factId);
-        if (filter === 'performed') return isPerformedStatus(f.executionStatus);
+        if (filter === 'independent') return isPerformedStatus(f.executionStatus) && f.independence !== 'ComponentStep' && f.independence !== 'AuxiliaryStep';
+        if (filter === 'auxiliary') return isPerformedStatus(f.executionStatus) && (f.independence === 'ComponentStep' || f.independence === 'AuxiliaryStep');
         if (filter === 'non-performed') return !isPerformedStatus(f.executionStatus);
         if (filter === 'review') {
           return (f.reviewFlags && f.reviewFlags.length > 0) ||

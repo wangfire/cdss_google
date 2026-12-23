@@ -59,7 +59,7 @@ public sealed class Cm3IndexTreeTraverser
     private static readonly (string[] GroupA, string[] GroupB)[] MutuallyExclusivePairs =
     [
         (["部分", "局部", "楔形", "节段", "次全", "大部", "partial", "subtotal", "local"], ["全部", "完全", "全切", "total", "complete"]),
-        (["开放", "开放式", "开放性", "开腹", "开胸", "切开", "open"], ["闭合", "闭合性", "经皮", "腹腔镜", "腹腔镜的", "胸腔镜", "关节镜", "宫腔镜", "内镜", "closed", "laparoscopic", "endoscopic", "percutaneous"]),
+        (["开放", "开放式", "开放性", "开腹", "开腹术", "剖腹", "剖腹术", "开胸", "切开", "切开术", "open", "laparotomy", "celiotomy"], ["闭合", "闭合性", "经皮", "腹腔镜", "腹腔镜的", "胸腔镜", "关节镜", "宫腔镜", "内镜", "closed", "laparoscopic", "endoscopic", "percutaneous"]),
         (["单侧", "左侧", "右侧", "左", "右", "unilateral", "left", "right"], ["双侧", "两侧", "bilateral"]),
         (["左", "左侧", "left"], ["右", "右侧", "right"]),
         (["伴", "伴有", "同时伴", "with"], ["不伴", "无", "without"])
@@ -71,7 +71,8 @@ public sealed class Cm3IndexTreeTraverser
         Cm3KnowledgeSnapshot snapshot,
         Cm3ReferralGraph referralGraph,
         IReadOnlyList<Cm3RecallEntry> recallEntries,
-        Cm3Options options)
+        Cm3Options options,
+        IReadOnlyList<Cm3OperationFact>? coPerformedSessionFacts = null)
     {
         ArgumentNullException.ThrowIfNull(fact);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -83,7 +84,7 @@ public sealed class Cm3IndexTreeTraverser
         var maxBranches = Math.Max(1, options.MaxBranchesPerFact);
         var maxReferralDepth = Math.Max(0, options.MaxReferralDepth);
 
-        var factProfile = BuildFactAttributeProfile(fact, verifiedEvidences);
+        var factProfile = BuildFactAttributeProfile(fact, verifiedEvidences, coPerformedSessionFacts);
         var codedHits = new List<Cm3CodedPathHit>();
         var partialPaths = new List<Cm3PathEvidence>();
         var omitHits = new List<Cm3OmitCodeHit>();
@@ -121,13 +122,14 @@ public sealed class Cm3IndexTreeTraverser
             if (ancestorPath.IsEmpty) continue;
 
             var initialSteps = EvaluateAncestorChain(ancestorPath, entry, factProfile, snapshot);
+            if (initialSteps is null) continue;
             var key = $"{entry.NodeId}|0|";
             if (!seenStateKeys.Add(key)) continue;
 
             expandedBranches++;
             queue.Enqueue(new TraversalState(
                 CurrentNodeId: entry.NodeId,
-                Steps: initialSteps,
+                Steps: initialSteps.Value,
                 ReferralEdges: ImmutableArray<Cm3ReferralEdge>.Empty,
                 VisitedReferralEdgeKeys: ImmutableHashSet<(int, int)>.Empty,
                 ReferralDepth: 0,
@@ -188,7 +190,8 @@ public sealed class Cm3IndexTreeTraverser
                 if (targetAncestors.IsEmpty) continue;
 
                 var targetSteps = BuildTargetStepsAfterReferral(targetAncestors, edge, factProfile, snapshot);
-                var combinedSteps = state.Steps.AddRange(targetSteps);
+                if (targetSteps is null) continue;
+                var combinedSteps = state.Steps.AddRange(targetSteps.Value);
                 var combinedReferrals = state.ReferralEdges.Add(edge);
                 var nextVisited = state.VisitedReferralEdgeKeys.Add(edgeKey);
                 var stateKey = $"{targetId}|{nextDepth}|{string.Join(',', combinedReferrals.Select(r => $"{r.FromNodeId}:{r.EdgeSeq}"))}";
@@ -302,7 +305,7 @@ public sealed class Cm3IndexTreeTraverser
             UnresolvedReferrals: unresolvedReferrals.Values.ToArray());
     }
 
-    private static ImmutableArray<Cm3PathStep> EvaluateAncestorChain(
+    private static ImmutableArray<Cm3PathStep>? EvaluateAncestorChain(
         ImmutableArray<int> ancestorPath,
         Cm3RecallEntry entry,
         FactAttributeProfile profile,
@@ -314,17 +317,25 @@ public sealed class Cm3IndexTreeTraverser
             var node = snapshot.NodesById[nodeId];
             if (nodeId == entry.NodeId)
             {
+                // 入口节点也必须通过入路互斥检查（如腹腔镜不得进入“开腹术,探查术 54.11”或“探查术―另见 切开术”）
+                if (HasMutuallyExclusiveConflict(CleanSegment(node.PathSegment), CleanEnglish(node.RawEnglish), profile, node))
+                    return null;
+
+                // 复合主导词带码节点防假阳性（如 “冲洗,阴道 96.44”、“缝合,凯利-斯托克尔 59.3”）：逗号后的特指限定段必须有事实证据覆盖
+                var missingQualifier = CheckCompoundRootQualifiers(node, profile);
                 builder.Add(new Cm3PathStep(
                     NodeId: node.NodeId,
                     ExcelRow: node.ExcelRow,
                     PathSegment: node.PathSegment,
                     SourceKind: entry.SourceKind,
-                    ConditionSatisfied: true,
-                    SupportingEvidenceIds: entry.SupportingEvidenceIds));
+                    ConditionSatisfied: missingQualifier is null,
+                    SupportingEvidenceIds: entry.SupportingEvidenceIds,
+                    MissingCondition: missingQualifier));
             }
             else
             {
                 var eval = EvaluateNodeStep(node, profile, allowStructuralBridge: true);
+                if (eval.HasExplicitConflict) return null;
                 builder.Add(new Cm3PathStep(
                     NodeId: node.NodeId,
                     ExcelRow: node.ExcelRow,
@@ -338,7 +349,36 @@ public sealed class Cm3IndexTreeTraverser
         return builder.ToImmutable();
     }
 
-    private static ImmutableArray<Cm3PathStep> BuildTargetStepsAfterReferral(
+    private static string? CheckCompoundRootQualifiers(Cm3KnowledgeNode node, FactAttributeProfile profile)
+    {
+        if (string.IsNullOrWhiteSpace(node.CodeText)) return null;
+        var cleanZh = CleanSegment(node.PathSegment);
+        if (!cleanZh.Contains(',') && !cleanZh.Contains('，')) return null;
+
+        var parts = cleanZh
+            .Split([',', '，'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .ToArray();
+        if (parts.Length < 2) return null;
+
+        // 对带直接编码的复合主导词（如 “冲洗,阴道”、“缝合,凯利-斯托克尔”、“开腹术,探查术”），
+        // 要求逗号后的限定段在事实属性中有真实证据覆盖；若缺失则显式拦下不予落码。
+        var missingParts = new List<string>();
+        foreach (var part in parts.Skip(1))
+        {
+            if (ResidualModifiers.Contains(part)) continue;
+            var covered = profile.Tokens.Any(t =>
+                MatchesTerm(part, t.Text, isAnatomyField: t.Field is "target" or "anatomicalSite" or "subsite"));
+            if (!covered)
+                missingParts.Add(part);
+        }
+
+        return missingParts.Count > 0
+            ? $"缺少复合主导词限定条件：{string.Join("、", missingParts)}"
+            : null;
+    }
+
+    private static ImmutableArray<Cm3PathStep>? BuildTargetStepsAfterReferral(
         ImmutableArray<int> targetAncestors,
         Cm3ReferralEdge edge,
         FactAttributeProfile profile,
@@ -350,6 +390,10 @@ public sealed class Cm3IndexTreeTraverser
             var node = snapshot.NodesById[targetAncestors[i]];
             var isTargetLeaf = i == targetAncestors.Length - 1;
             var eval = EvaluateNodeStep(node, profile, allowStructuralBridge: true);
+
+            // 若转引目标或祖先与当前事实存在明确入路/范围互斥冲突（如腹腔镜转引至“切开术”），直接拦截该冲突转引分支
+            if (eval.HasExplicitConflict)
+                return null;
 
             // 转引目标节点本身由合法唯一转引边证明可达；但若目标父链有额外条件，仍诚实记录其证据或缺失
             var sourceKind = eval.ConditionSatisfied
@@ -387,8 +431,8 @@ public sealed class Cm3IndexTreeTraverser
                 MissingCondition: null);
         }
 
-        // 1. 先检查是否存在明确互斥冲突（例如节点写"闭合"而事实明确为"开放"）
-        if (HasMutuallyExclusiveConflict(cleanZh, cleanEn, profile))
+        // 1. 先检查是否存在明确互斥冲突（例如节点写"闭合"而事实明确为"开放"，或节点含“另见 切开术/剖腹”而事实为“腹腔镜”）
+        if (HasMutuallyExclusiveConflict(cleanZh, cleanEn, profile, node))
         {
             return new NodeStepEvaluation(
                 ConditionSatisfied: false,
@@ -399,7 +443,19 @@ public sealed class Cm3IndexTreeTraverser
                 MissingCondition: $"条件冲突：{node.PathSegment}");
         }
 
-        // 2. 检查中文核心词（含逗号分段，如 "移植或植入"）或英文主词是否被已验证的事实属性证据覆盖
+        // 2. 同场伴随手术归并节点匹配（例如 “伴阑尾切除术” / “伴胆囊切除术” / “伴有...”）：仅使用同一场次已实施事实，严禁跨场
+        if (TryMatchCoPerformedCompanionNode(cleanZh, profile, out var coEvIds))
+        {
+            return new NodeStepEvaluation(
+                ConditionSatisfied: true,
+                IsStructuralBridge: false,
+                HasExplicitConflict: false,
+                SourceKind: Cm3MatchSourceKind.DirectEvidence,
+                EvidenceIds: coEvIds,
+                MissingCondition: null);
+        }
+
+        // 3. 检查中文核心词（含逗号分段，如 "移植或植入"）或英文主词是否被已验证的事实属性证据覆盖
         var zhParts = SplitAlternatives(cleanZh);
         var enParts = SplitAlternatives(cleanEn);
 
@@ -444,9 +500,71 @@ public sealed class Cm3IndexTreeTraverser
             MissingCondition: missingText);
     }
 
-    private static bool HasMutuallyExclusiveConflict(string cleanZh, string cleanEn, FactAttributeProfile profile)
+    private static bool TryMatchCoPerformedCompanionNode(
+        string cleanZh,
+        FactAttributeProfile profile,
+        out IReadOnlyList<string> supportingEvidenceIds)
     {
-        var nodeText = $"{cleanZh} {cleanEn}";
+        supportingEvidenceIds = Array.Empty<string>();
+        if (profile.CoPerformedSessionFacts.Count == 0 || cleanZh.Length < 3) return false;
+
+        string? companionReq = null;
+        if (cleanZh.StartsWith("同时伴", StringComparison.Ordinal)) companionReq = cleanZh[3..].Trim();
+        else if (cleanZh.StartsWith("伴有", StringComparison.Ordinal)) companionReq = cleanZh[2..].Trim();
+        else if (cleanZh.StartsWith("伴", StringComparison.Ordinal)) companionReq = cleanZh[1..].Trim();
+
+        if (string.IsNullOrWhiteSpace(companionReq) || companionReq.Length < 2) return false;
+        var reqStem = TrimZhFunctionalSuffix(companionReq);
+
+        foreach (var coFact in profile.CoPerformedSessionFacts)
+        {
+            var coAction = TrimZhFunctionalSuffix(coFact.Action.Raw ?? string.Empty);
+            var coTarget = TrimZhFunctionalSuffix(coFact.Target?.Raw ?? coFact.AnatomicalSite ?? string.Empty);
+            var coTitle = TrimZhFunctionalSuffix(coFact.SourceTitleText ?? string.Empty);
+            var combined = (!string.IsNullOrEmpty(coTarget) && !string.IsNullOrEmpty(coAction))
+                ? coTarget + coAction
+                : string.Empty;
+
+            var matched =
+                (!string.IsNullOrEmpty(coTitle) && (coTitle.Contains(reqStem, StringComparison.OrdinalIgnoreCase) || reqStem.Contains(coTitle, StringComparison.OrdinalIgnoreCase))) ||
+                (!string.IsNullOrEmpty(combined) && (combined.Contains(reqStem, StringComparison.OrdinalIgnoreCase) || reqStem.Contains(combined, StringComparison.OrdinalIgnoreCase))) ||
+                (!string.IsNullOrEmpty(coTarget) && !string.IsNullOrEmpty(coAction) &&
+                 reqStem.Contains(coTarget, StringComparison.OrdinalIgnoreCase) &&
+                 reqStem.Contains(coAction, StringComparison.OrdinalIgnoreCase));
+
+            if (matched)
+            {
+                supportingEvidenceIds = coFact.EvidenceIds.Count > 0
+                    ? coFact.EvidenceIds
+                    : [$"co:{coFact.FactId}"];
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasMutuallyExclusiveConflict(
+        string cleanZh,
+        string cleanEn,
+        FactAttributeProfile profile,
+        Cm3KnowledgeNode? rawNode = null)
+    {
+        // 同时考察节点原文中的开腹/切开指令（如 “探查术―另见 切开术”、“盆腔（经剖腹手术）”、“by laparotomy”）
+        var extraApproachCues = string.Empty;
+        if (rawNode is not null)
+        {
+            if (rawNode.RawChinese.Contains("另见 切开术", StringComparison.Ordinal) ||
+                rawNode.RawChinese.Contains("另见切开术", StringComparison.Ordinal) ||
+                rawNode.RawChinese.Contains("剖腹", StringComparison.Ordinal) ||
+                rawNode.RawChinese.Contains("开腹", StringComparison.Ordinal))
+                extraApproachCues += " 开腹 切开术";
+            if (rawNode.RawEnglish.Contains("laparotomy", StringComparison.OrdinalIgnoreCase) ||
+                rawNode.RawEnglish.Contains("celiotomy", StringComparison.OrdinalIgnoreCase))
+                extraApproachCues += " laparotomy";
+        }
+
+        var nodeText = $"{cleanZh} {cleanEn}{extraApproachCues}";
         foreach (var (groupA, groupB) in MutuallyExclusivePairs)
         {
             var nodeHasA = groupA.Any(w => ContainsWholeOrZh(nodeText, w));
@@ -613,7 +731,8 @@ public sealed class Cm3IndexTreeTraverser
 
     private static FactAttributeProfile BuildFactAttributeProfile(
         Cm3OperationFact fact,
-        IReadOnlyList<Cm3OperationEvidence> verifiedEvidences)
+        IReadOnlyList<Cm3OperationEvidence> verifiedEvidences,
+        IReadOnlyList<Cm3OperationFact>? coPerformedSessionFacts = null)
     {
         var evByField = verifiedEvidences
             .Where(e => e.FactId == fact.FactId &&
@@ -723,11 +842,21 @@ public sealed class Cm3IndexTreeTraverser
             }
         }
 
-        return new FactAttributeProfile(tokens);
+        // 通用解剖同域词桥接（如 “腹腔” ↔ CM3 索引标准解剖修饰词 “腹膜的/腹膜”）
+        var anatomyCombined = $"{fact.Target?.Raw} {fact.AnatomicalSite} {fact.Subsite}";
+        if (anatomyCombined.Contains("腹腔", StringComparison.Ordinal))
+        {
+            AddToken("腹膜", "anatomicalSite", isAlias: true);
+            AddToken("腹膜的", "anatomicalSite", isAlias: true);
+        }
+
+        return new FactAttributeProfile(
+            tokens,
+            coPerformedSessionFacts ?? Array.Empty<Cm3OperationFact>());
     }
 
     private sealed record FactToken(string Text, string Field, IReadOnlyList<string> EvidenceIds, bool IsAlias);
-    private sealed record FactAttributeProfile(List<FactToken> Tokens);
+    private sealed record FactAttributeProfile(List<FactToken> Tokens, IReadOnlyList<Cm3OperationFact> CoPerformedSessionFacts);
 
     private sealed record NodeStepEvaluation(
         bool ConditionSatisfied,

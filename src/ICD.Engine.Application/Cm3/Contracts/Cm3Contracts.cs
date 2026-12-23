@@ -63,7 +63,8 @@ public sealed record Cm3IndexMatchRequest(
     Cm3KnowledgeSnapshot Snapshot,
     Cm3ClosedSetAlignment? ClosedSetAlignment = null,
     bool AiDegraded = false,
-    Cm3DegradeReason? DegradeReason = null);
+    Cm3DegradeReason? DegradeReason = null,
+    IReadOnlyList<Cm3OperationFact>? CoPerformedSessionFacts = null);
 
 /// <summary>经审核的只读术语词证条目（不含目标码或自由规则）。</summary>
 public sealed record Cm3TerminologyEntry(

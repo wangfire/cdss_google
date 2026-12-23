@@ -47,9 +47,10 @@ public sealed class Cm3IndexMatcher : ICm3IndexMatcher
                         e.VerificationStatus is Cm3EvidenceVerification.Verified or Cm3EvidenceVerification.SpanAmbiguous)
             .ToArray();
 
-        // 2. 非本次已实施事实直接交由定级器前置闸门处理，避免浪费检索预算
+        // 2. 非本次已实施事实或主手术常规组成步骤（ComponentStep）直接交由定级器前置闸门处理，不独立出码
         if (request.Fact.ExecutionStatus is Cm3ExecutionStatus.NotPerformed or Cm3ExecutionStatus.Planned
-            or Cm3ExecutionStatus.Historical or Cm3ExecutionStatus.Superseded)
+            or Cm3ExecutionStatus.Historical or Cm3ExecutionStatus.Superseded ||
+            request.Fact.Independence == Cm3Independence.ComponentStep)
         {
             var emptyTraversal = new Cm3TraversalOutput(
                 true, null, 0, 0, 0,
@@ -70,9 +71,10 @@ public sealed class Cm3IndexMatcher : ICm3IndexMatcher
         // 4. 多源主导词与真实节点召回（含版本化词证库与受控闭集对齐校验）
         var recallEntries = _recaller.Recall(request.Fact, usableEvidences, request.Snapshot, request.ClosedSetAlignment);
 
-        // 5. 全父链验证、转引遍历与预算截断监控
+        // 5. 全父链验证、转引遍历、同场伴随归并与预算截断监控
         var traversal = _traverser.Traverse(
-            request.Fact, usableEvidences, request.Snapshot, referralGraph, recallEntries, _options);
+            request.Fact, usableEvidences, request.Snapshot, referralGraph, recallEntries, _options,
+            request.CoPerformedSessionFacts);
 
         // 6. OmitCode 下级例外优先判定
         var omitDecision = Cm3OmitCodeEvaluator.Evaluate(

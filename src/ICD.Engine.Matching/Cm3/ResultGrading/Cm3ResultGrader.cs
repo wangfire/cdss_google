@@ -66,6 +66,29 @@ public static class Cm3ResultGrader
                 DegradeReason: degradeReason);
         }
 
+        // 1b. 主手术常规组成步骤闸门（ComponentStep 不单独编码，避免将关腹缝合/电凝止血/系膜离断/常规视野探查误推独立手术码）
+        if (fact.Independence == Cm3Independence.ComponentStep)
+        {
+            reviewReasons.Add("ComponentStep:属于主手术常规组成步骤，不单独编码");
+            return new Cm3MatchResult(
+                FactId: fact.FactId,
+                KnowledgeVersionId: snapshot.Version.VersionId,
+                KnowledgeSha256: snapshot.Version.Sha256,
+                SearchCompleted: true,
+                Status: Cm3MatchStatus.ReviewRequired,
+                Candidates: Array.Empty<Cm3CodeCandidate>(),
+                PartialPaths: Array.Empty<Cm3PathEvidence>(),
+                UnresolvedReferrals: Array.Empty<Cm3ReferralEdge>(),
+                ReviewReasons: reviewReasons.Distinct(StringComparer.Ordinal).ToArray(),
+                IndexMatchConfidence: 0.0,
+                VisitedNodeCount: 0,
+                ExpandedBranchCount: 0,
+                MaxReferralDepthReached: 0,
+                SearchIncompleteReason: null,
+                AiDegraded: aiDegraded,
+                DegradeReason: degradeReason);
+        }
+
         // 2. 区分完整条件成立的带码路径 vs 缺条件的部分带码路径
         var satisfiedCodedHits = traversal.CodedHits
             .Where(h => h.PathEvidence.MissingConditions.Count == 0)
@@ -151,8 +174,12 @@ public static class Cm3ResultGrader
         }
 
         // 6. 在 SearchCompleted == true 下执行四级定级与人工复核拦截
+        var isAuxiliary = fact.Independence == Cm3Independence.AuxiliaryStep;
+        if (isAuxiliary)
+            reviewReasons.Add("AuxiliaryStep:属于伴随辅助/边界操作，需核实是否独立于主手术编码");
+
         var factNeedsReview = fact.ExecutionStatus == Cm3ExecutionStatus.Uncertain
-                              || fact.Independence == Cm3Independence.Uncertain
+                              || fact.Independence is Cm3Independence.Uncertain or Cm3Independence.AuxiliaryStep
                               || fact.ReviewFlags.Count > 0;
 
         Cm3MatchStatus status;

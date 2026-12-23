@@ -174,11 +174,13 @@ public sealed class Cm3EvidenceGrounder : ICm3EvidenceGrounder
                 return false;
             }
 
-            // 计算操作主干所属的“当前句”范围（严格不越出场次边界），用于补充同句内未单独附 quote 的属性证据
-            var primaryActionSpan = FindPrimaryActionSpan(draftEvidences);
-            var sentenceSpan = primaryActionSpan is not null
-                ? ResolveSentenceSpan(originalText, session, primaryActionSpan)
-                : null;
+            // 计算操作主干所属的“当前句”范围（支持 Verified 与同场 SpanAmbiguous 候选位置，严格不越出场次边界）
+            var actionSpans = FindActionCandidateSpans(draftEvidences);
+            var candidateSentenceSpans = actionSpans
+                .Select(sp => ResolveSentenceSpan(originalText, session, sp))
+                .Distinct()
+                .ToArray();
+            var latestActionStart = actionSpans.Count > 0 ? actionSpans.Max(s => s.Start) : (int?)null;
 
             bool HasExplicitAttributeEvidenceOrInActionQuote(string field, string? rawValue)
             {
@@ -199,45 +201,21 @@ public sealed class Cm3EvidenceGrounder : ICm3EvidenceGrounder
                     e.Quote.Contains(v, StringComparison.OrdinalIgnoreCase));
                 if (groundedInAction) return true;
 
-                // 2. 若未在短 action quote 内，在“同一句”原文内精确反查（严禁跨句）
-                if (sentenceSpan is not null &&
-                    TryGroundInSpan(originalText, sentenceSpan.Start, sentenceSpan.Length, v, out var hitStart, out var hitLen, out var exactQuote))
+                // 2. 若未在短 action quote 内，在所属候选“同一句”原文内精确反查（严禁跨句）
+                foreach (var sentenceSpan in candidateSentenceSpans)
                 {
-                    var autoEvId = $"ev-{++evSeq:D4}";
-                    var autoSection = Cm3SectionRecognizer.ResolveSectionName(sections, hitStart, "手术经过");
-                    draftEvidences.Add(new Cm3OperationEvidence(
-                        EvidenceId: autoEvId,
-                        FactId: factId,
-                        SessionId: session.SessionId,
-                        Field: field,
-                        Quote: exactQuote,
-                        Start: hitStart,
-                        Length: hitLen,
-                        CoordinateUnit: "Utf16CodeUnit",
-                        SourceSection: autoSection,
-                        VerificationStatus: Cm3EvidenceVerification.Verified,
-                        EvidenceRole: Cm3EvidenceRole.DirectAttribute));
-                    fieldVerification[field] = Cm3EvidenceVerification.Verified;
-                    return true;
-                }
-
-                // 3. 通用医学单字脏器+“脏”后缀兼容（如模型填“肝脏”而短语原文写“肝楔形活检术”）：仅当精确单字落在 action quote 或同句内时核验并绑定原文精确字面
-                if ((field is "target" or "anatomicalSite") &&
-                    TryGetSingleCharOrganStem(v, out var organStem))
-                {
-                    if (sentenceSpan is not null &&
-                        TryGroundInSpan(originalText, sentenceSpan.Start, sentenceSpan.Length, organStem, out var oStart, out var oLen, out var oQuote))
+                    if (TryGroundInSpan(originalText, sentenceSpan.Start, sentenceSpan.Length, v, out var hitStart, out var hitLen, out var exactQuote))
                     {
                         var autoEvId = $"ev-{++evSeq:D4}";
-                        var autoSection = Cm3SectionRecognizer.ResolveSectionName(sections, oStart, "手术经过");
+                        var autoSection = Cm3SectionRecognizer.ResolveSectionName(sections, hitStart, "手术经过");
                         draftEvidences.Add(new Cm3OperationEvidence(
                             EvidenceId: autoEvId,
                             FactId: factId,
                             SessionId: session.SessionId,
                             Field: field,
-                            Quote: oQuote,
-                            Start: oStart,
-                            Length: oLen,
+                            Quote: exactQuote,
+                            Start: hitStart,
+                            Length: hitLen,
                             CoordinateUnit: "Utf16CodeUnit",
                             SourceSection: autoSection,
                             VerificationStatus: Cm3EvidenceVerification.Verified,
@@ -247,12 +225,40 @@ public sealed class Cm3EvidenceGrounder : ICm3EvidenceGrounder
                     }
                 }
 
+                // 3. 通用医学单字脏器+“脏”后缀兼容（如模型填“肝脏”而短语原文写“肝楔形活检术”）：仅当精确单字落在同句内时核验并绑定原文精确字面
+                if ((field is "target" or "anatomicalSite") &&
+                    TryGetSingleCharOrganStem(v, out var organStem))
+                {
+                    foreach (var sentenceSpan in candidateSentenceSpans)
+                    {
+                        if (TryGroundInSpan(originalText, sentenceSpan.Start, sentenceSpan.Length, organStem, out var oStart, out var oLen, out var oQuote))
+                        {
+                            var autoEvId = $"ev-{++evSeq:D4}";
+                            var autoSection = Cm3SectionRecognizer.ResolveSectionName(sections, oStart, "手术经过");
+                            draftEvidences.Add(new Cm3OperationEvidence(
+                                EvidenceId: autoEvId,
+                                FactId: factId,
+                                SessionId: session.SessionId,
+                                Field: field,
+                                Quote: oQuote,
+                                Start: oStart,
+                                Length: oLen,
+                                CoordinateUnit: "Utf16CodeUnit",
+                                SourceSection: autoSection,
+                                VerificationStatus: Cm3EvidenceVerification.Verified,
+                                EvidenceRole: Cm3EvidenceRole.DirectAttribute));
+                            fieldVerification[field] = Cm3EvidenceVerification.Verified;
+                            return true;
+                        }
+                    }
+                }
+
                 // 4. 手术入路（approach）允许在同一场次当前操作之前的前文内精确反查（如前句已“中转开腹”，后句另行活检沿用该入路）；严禁跨场
                 if (string.Equals(field, "approach", StringComparison.OrdinalIgnoreCase) &&
-                    primaryActionSpan is not null &&
-                    primaryActionSpan.Start > session.Start)
+                    latestActionStart.HasValue &&
+                    latestActionStart.Value > session.Start)
                 {
-                    var priorLength = primaryActionSpan.Start - session.Start;
+                    var priorLength = latestActionStart.Value - session.Start;
                     if (TryGroundLastInSpan(originalText, session.Start, priorLength, v, out var pStart, out var pLen, out var pQuote))
                     {
                         var autoEvId = $"ev-{++evSeq:D4}";
@@ -302,26 +308,32 @@ public sealed class Cm3EvidenceGrounder : ICm3EvidenceGrounder
                 else if (!fieldVerification.ContainsKey("laterality") &&
                          !LateralityAppearsInVerifiedQuotes(laterality, draftEvidences))
                 {
-                    if (sentenceSpan is not null &&
-                        TryGroundLateralityInSpan(originalText, sentenceSpan, laterality, out var latStart, out var latLen, out var latQuote))
+                    var groundedLat = false;
+                    foreach (var sentenceSpan in candidateSentenceSpans)
                     {
-                        var autoEvId = $"ev-{++evSeq:D4}";
-                        var autoSection = Cm3SectionRecognizer.ResolveSectionName(sections, latStart, "手术经过");
-                        draftEvidences.Add(new Cm3OperationEvidence(
-                            EvidenceId: autoEvId,
-                            FactId: factId,
-                            SessionId: session.SessionId,
-                            Field: "laterality",
-                            Quote: latQuote,
-                            Start: latStart,
-                            Length: latLen,
-                            CoordinateUnit: "Utf16CodeUnit",
-                            SourceSection: autoSection,
-                            VerificationStatus: Cm3EvidenceVerification.Verified,
-                            EvidenceRole: Cm3EvidenceRole.DirectAttribute));
-                        fieldVerification["laterality"] = Cm3EvidenceVerification.Verified;
+                        if (TryGroundLateralityInSpan(originalText, sentenceSpan, laterality, out var latStart, out var latLen, out var latQuote))
+                        {
+                            var autoEvId = $"ev-{++evSeq:D4}";
+                            var autoSection = Cm3SectionRecognizer.ResolveSectionName(sections, latStart, "手术经过");
+                            draftEvidences.Add(new Cm3OperationEvidence(
+                                EvidenceId: autoEvId,
+                                FactId: factId,
+                                SessionId: session.SessionId,
+                                Field: "laterality",
+                                Quote: latQuote,
+                                Start: latStart,
+                                Length: latLen,
+                                CoordinateUnit: "Utf16CodeUnit",
+                                SourceSection: autoSection,
+                                VerificationStatus: Cm3EvidenceVerification.Verified,
+                                EvidenceRole: Cm3EvidenceRole.DirectAttribute));
+                            fieldVerification["laterality"] = Cm3EvidenceVerification.Verified;
+                            groundedLat = true;
+                            break;
+                        }
                     }
-                    else
+
+                    if (!groundedLat)
                     {
                         unverifiedAttrCount++;
                         reviewFlags.Add("EvidenceUnverified:laterality");
@@ -435,13 +447,22 @@ public sealed class Cm3EvidenceGrounder : ICm3EvidenceGrounder
         return matched;
     }
 
-    private static Cm3TextSpan? FindPrimaryActionSpan(List<Cm3OperationEvidence> evidences)
+    private static List<Cm3TextSpan> FindActionCandidateSpans(List<Cm3OperationEvidence> evidences)
     {
-        var ev = evidences.FirstOrDefault(e =>
-            IsPrimaryField(e.Field) &&
-            e.VerificationStatus == Cm3EvidenceVerification.Verified &&
-            e.Start.HasValue && e.Length.HasValue);
-        return ev is not null ? new Cm3TextSpan(ev.Start!.Value, ev.Length!.Value) : null;
+        var result = new List<Cm3TextSpan>();
+        foreach (var e in evidences)
+        {
+            if (!IsPrimaryField(e.Field)) continue;
+            if (e.VerificationStatus == Cm3EvidenceVerification.Verified && e.Start.HasValue && e.Length.HasValue)
+            {
+                result.Add(new Cm3TextSpan(e.Start.Value, e.Length.Value));
+            }
+            else if (e.VerificationStatus == Cm3EvidenceVerification.SpanAmbiguous && e.CandidateSpans is { Count: > 0 })
+            {
+                result.AddRange(e.CandidateSpans);
+            }
+        }
+        return result;
     }
 
     private static Cm3TextSpan ResolveSentenceSpan(string text, Cm3SessionSegment session, Cm3TextSpan anchor)

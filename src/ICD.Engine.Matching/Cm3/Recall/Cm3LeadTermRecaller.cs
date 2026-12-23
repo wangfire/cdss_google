@@ -108,6 +108,17 @@ public sealed class Cm3LeadTermRecaller
                 TryAddRootOrTermHits(actionRaw[..^1], Cm3MatchSourceKind.DirectEvidence, evIds, 0.82, idx, snapshot, entries, rootOnly: true);
         }
 
+        // 2b. 通用内镜探查/检查召回（如 腹腔镜 + 腹腔探查 -> 腹腔镜检查 54.21；严格排除局部创面/切口/残端核查）
+        if (!string.IsNullOrWhiteSpace(fact.Approach) && IsDiagnosticExplorationAction(actionRaw, fact.Action.Normalized))
+        {
+            var scopeName = ExtractScopeApproachName(fact.Approach);
+            if (!string.IsNullOrEmpty(scopeName) && IsScopeInspectionTargetCompatible(scopeName, actionRaw, targetRaw, fact.AnatomicalSite))
+            {
+                var evIds = EvidenceFor("approach", "action");
+                TryAddRootOrTermHits(scopeName + "检查", Cm3MatchSourceKind.DirectEvidence, evIds, 0.92, idx, snapshot, entries, rootOnly: true);
+            }
+        }
+
         // 3. 规范英文双语召回（C 列）
         if (!string.IsNullOrWhiteSpace(fact.Action.Normalized))
         {
@@ -332,6 +343,62 @@ public sealed class Cm3LeadTermRecaller
         FrozenDictionary<string, int[]> RootsByZhKey,
         FrozenDictionary<string, int[]> RootsByEnKey);
 
+    private static bool IsDiagnosticExplorationAction(string actionRaw, string? actionNormalized)
+    {
+        if (actionRaw.Contains("探查", StringComparison.Ordinal) ||
+            actionRaw.Contains("镜检", StringComparison.Ordinal) ||
+            string.Equals(actionRaw, "检查", StringComparison.Ordinal))
+            return true;
+        if (!string.IsNullOrWhiteSpace(actionNormalized) &&
+            (actionNormalized.Contains("Exploration", StringComparison.OrdinalIgnoreCase) ||
+             actionNormalized.Contains("Laparoscopy", StringComparison.OrdinalIgnoreCase) ||
+             actionNormalized.Contains("Thoracoscopy", StringComparison.OrdinalIgnoreCase) ||
+             actionNormalized.Contains("Arthroscopy", StringComparison.OrdinalIgnoreCase) ||
+             actionNormalized.Contains("Hysteroscopy", StringComparison.OrdinalIgnoreCase)))
+            return true;
+        return false;
+    }
+
+    private static bool IsScopeInspectionTargetCompatible(string scopeName, string actionRaw, string targetRaw, string? anatomicalSite)
+    {
+        var combinedTarget = $"{targetRaw} {anatomicalSite}".Trim();
+        // 局部创面/切口/残端/止血检查不属于诊断性内镜检查
+        if (combinedTarget.Contains("创面", StringComparison.Ordinal) ||
+            combinedTarget.Contains("切口", StringComparison.Ordinal) ||
+            combinedTarget.Contains("残端", StringComparison.Ordinal) ||
+            combinedTarget.Contains("出血", StringComparison.Ordinal) ||
+            combinedTarget.Contains("系膜", StringComparison.Ordinal))
+            return false;
+
+        // 对泛词“检查”（不含“探查”/“镜检”），必须指向对应体腔或为空，防止局部核查误召回体腔镜检查编码
+        if (!actionRaw.Contains("探查", StringComparison.Ordinal) && !actionRaw.Contains("镜检", StringComparison.Ordinal))
+        {
+            if (string.IsNullOrWhiteSpace(combinedTarget)) return true;
+            return scopeName switch
+            {
+                "腹腔镜" => combinedTarget.Contains("腹腔", StringComparison.Ordinal) || combinedTarget.Contains("腹膜", StringComparison.Ordinal) || combinedTarget.Contains("盆腔", StringComparison.Ordinal) || combinedTarget.Contains("腹", StringComparison.Ordinal),
+                "胸腔镜" => combinedTarget.Contains("胸腔", StringComparison.Ordinal) || combinedTarget.Contains("胸膜", StringComparison.Ordinal) || combinedTarget.Contains("胸", StringComparison.Ordinal),
+                "宫腔镜" => combinedTarget.Contains("宫腔", StringComparison.Ordinal) || combinedTarget.Contains("子宫", StringComparison.Ordinal),
+                "膀胱镜" => combinedTarget.Contains("膀胱", StringComparison.Ordinal),
+                "关节镜" => combinedTarget.Contains("关节", StringComparison.Ordinal),
+                _ => true
+            };
+        }
+
+        return true;
+    }
+
+    private static string? ExtractScopeApproachName(string approach)
+    {
+        string[] scopes = ["腹腔镜", "胸腔镜", "关节镜", "宫腔镜", "膀胱镜", "支气管镜", "结肠镜", "胃镜", "胆道镜", "输尿管镜", "纵隔镜"];
+        foreach (var s in scopes)
+        {
+            if (approach.Contains(s, StringComparison.Ordinal))
+                return s;
+        }
+        return null;
+    }
+
     private static SnapshotRecallIndex BuildRecallIndex(Cm3KnowledgeSnapshot snapshot)
     {
         var zh = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
@@ -345,22 +412,30 @@ public sealed class Cm3LeadTermRecaller
             if (!string.Equals(noParen, node.PathSegment, StringComparison.Ordinal))
                 AddZhKey(noParen, rootId, zh);
 
-            // 支持逗号分隔的复合中文主导词，如 "切除术, 病损"
-            foreach (var seg in noParen.Split([',', '，', '、'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            // 严格防假阳性：带直接编码的复合主导词（如 "冲洗,阴道 96.44"、"缝合,凯利-斯托克尔 59.3"、"开腹术,探查术 54.11"）
+            // 绝不可把逗号前后的片段拆开无条件索引；仅对无直接编码的目录/同义聚合根节点（如 "冲洗,灌洗"）才允许按段召回进入子树。
+            if (string.IsNullOrWhiteSpace(node.CodeText))
             {
-                if (!IsGenericModifierOnly(seg)) AddZhKey(seg, rootId, zh);
+                foreach (var seg in noParen.Split([',', '，', '、'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (!IsGenericModifierOnly(seg)) AddZhKey(seg, rootId, zh);
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(node.RawEnglish))
             {
-                var enMain = StripParens(node.RawEnglish)
-                    .Split([',', ';', '―', '—'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .FirstOrDefault() ?? string.Empty;
-                var enKey = Cm3ReferralGraphBuilder.NormalizeLookupKey(enMain, isEnglish: true);
-                if (!string.IsNullOrEmpty(enKey) && !IsGenericModifierOnly(enKey))
+                var enTrimmed = StripParens(node.RawEnglish).Trim();
+                // 仅当英文主导词不含逗号特指限定（如 "Douche, vagina" / "Stitch, Kelly-Stoeckel"）时才按英文首词索引
+                var enParts = enTrimmed.Split([',', ';', '―', '—'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (enParts.Length == 1 || string.IsNullOrWhiteSpace(node.CodeText))
                 {
-                    if (!en.TryGetValue(enKey, out var list)) { list = []; en[enKey] = list; }
-                    if (!list.Contains(rootId)) list.Add(rootId);
+                    var enMain = enParts.FirstOrDefault() ?? string.Empty;
+                    var enKey = Cm3ReferralGraphBuilder.NormalizeLookupKey(enMain, isEnglish: true);
+                    if (!string.IsNullOrEmpty(enKey) && !IsGenericModifierOnly(enKey))
+                    {
+                        if (!en.TryGetValue(enKey, out var list)) { list = []; en[enKey] = list; }
+                        if (!list.Contains(rootId)) list.Add(rootId);
+                    }
                 }
             }
         }

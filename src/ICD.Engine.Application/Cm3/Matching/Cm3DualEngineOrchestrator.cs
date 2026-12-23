@@ -121,15 +121,29 @@ public sealed class Cm3DualEngineOrchestrator
                 ? evs
                 : Array.Empty<Cm3OperationEvidence>();
 
+            // 仅收集同一场次内（严格不跨场）其他已实施的手术事实，供索引树中“伴XXX”归并分支使用
+            var coPerformedInSession = extraction.Facts
+                .Where(other =>
+                    other.FactId != fact.FactId &&
+                    string.Equals(other.SessionId, fact.SessionId, StringComparison.Ordinal) &&
+                    other.ExecutionStatus is Cm3ExecutionStatus.Performed
+                        or Cm3ExecutionStatus.PartiallyPerformed
+                        or Cm3ExecutionStatus.AbortedAfterPartial)
+                .ToArray();
+
             var initialResult = await _indexMatcher.MatchAsync(
-                new Cm3IndexMatchRequest(fact, factEvidences, snapshot, ClosedSetAlignment: null, aiDegraded, degradeReason),
+                new Cm3IndexMatchRequest(
+                    fact, factEvidences, snapshot,
+                    ClosedSetAlignment: null, aiDegraded, degradeReason,
+                    CoPerformedSessionFacts: coPerformedInSession),
                 ct).ConfigureAwait(false);
 
             var finalResult = initialResult;
 
-            // 4. 仅在召回缺口（Unmatched/PartialMatch）且为已实施事实、且 AI 可用时，尝试受控闭集词表对齐
+            // 4. 仅在召回缺口（Unmatched/PartialMatch）且为已实施的独立/辅助事实、且 AI 可用时，尝试受控闭集词表对齐
             if (allowAi && !aiDegraded &&
                 fact.ExecutionStatus is Cm3ExecutionStatus.Performed or Cm3ExecutionStatus.PartiallyPerformed or Cm3ExecutionStatus.AbortedAfterPartial &&
+                fact.Independence != Cm3Independence.ComponentStep &&
                 initialResult.Status is Cm3MatchStatus.Unmatched or Cm3MatchStatus.PartialMatch)
             {
                 var closedSet = _indexMatcher.GetClosedSetCandidates(fact, snapshot, limit: 25);
@@ -139,7 +153,10 @@ public sealed class Cm3DualEngineOrchestrator
                     if (alignResp.Success && alignResp.Alignment is { AlignedNodeIds.Count: > 0 })
                     {
                         finalResult = await _indexMatcher.MatchAsync(
-                            new Cm3IndexMatchRequest(fact, factEvidences, snapshot, alignResp.Alignment, aiDegraded, degradeReason),
+                            new Cm3IndexMatchRequest(
+                                fact, factEvidences, snapshot,
+                                alignResp.Alignment, aiDegraded, degradeReason,
+                                CoPerformedSessionFacts: coPerformedInSession),
                             ct).ConfigureAwait(false);
                     }
                     else if (!alignResp.Success && alignResp.FailureReason.HasValue)

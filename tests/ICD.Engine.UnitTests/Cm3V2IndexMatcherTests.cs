@@ -573,4 +573,210 @@ public sealed class Cm3V2IndexMatcherTests
             terms,
             FrozenSet<int>.Empty);
     }
+
+    [Fact]
+    public async Task RealWorkbook_AppendectomyAdhesiolysis_MergesInto4701_WhenCoPerformedInSameSession()
+    {
+        var snapshot = RealSnapshot.Value;
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+
+        var appendectomyFact = new Cm3OperationFact(
+            FactId: "op-app",
+            SessionId: "s-1",
+            Action: new("切除术", "Appendectomy"),
+            Target: new("阑尾", "Appendix"),
+            AnatomicalSite: "阑尾",
+            Subsite: null,
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: "腹腔镜",
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-app"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>(),
+            SourceTitleText: "腹腔镜阑尾切除术");
+
+        var adhesiolysisFact = new Cm3OperationFact(
+            FactId: "op-adh",
+            SessionId: "s-1",
+            Action: new("粘连松解术", "Lysis of adhesions"),
+            Target: new("阑尾", "Appendix"),
+            AnatomicalSite: "阑尾",
+            Subsite: null,
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: "腹腔镜",
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-adh"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.9,
+            ReviewFlags: Array.Empty<string>());
+
+        var appRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            appendectomyFact,
+            [new Cm3OperationEvidence("ev-app", "op-app", "s-1", "action", "腹腔镜阑尾切除术", 0, 8, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution)],
+            snapshot));
+        appRes.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        appRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "47.01");
+
+        // 同场次伴随阑尾切除术 -> 沿 阑尾粘连松解术(#7228) -> 伴阑尾切除术(#7229) -> 腹腔镜(#7230) 归并到 47.01，绝不输出 54.51
+        var adhMergedRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            adhesiolysisFact,
+            [new Cm3OperationEvidence("ev-adh", "op-adh", "s-1", "action", "腹腔镜下阑尾粘连松解", 0, 10, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution)],
+            snapshot,
+            CoPerformedSessionFacts: [appendectomyFact]));
+
+        adhMergedRes.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        adhMergedRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "47.01");
+        adhMergedRes.Candidates[0].SourceNodeIds.Should().ContainInOrder(7228, 7229, 7230);
+    }
+
+    [Fact]
+    public async Task RealWorkbook_CompoundRoots_NeverMisclassifyIrrigationAs9644_OrSutureAs593()
+    {
+        var snapshot = RealSnapshot.Value;
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+
+        // 1. 局部创面冲洗（无阴道、无腹腔/腹膜词）-> 严禁命中 96.44（冲洗,阴道）
+        var woundIrrFact = new Cm3OperationFact(
+            FactId: "op-irr-wound",
+            SessionId: "s-1",
+            Action: new("冲洗", "Irrigation"),
+            Target: new("创面", "Wound"),
+            AnatomicalSite: "创面周围",
+            Subsite: null,
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: "腹腔镜",
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.AuxiliaryStep,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-irr1"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.85,
+            ReviewFlags: Array.Empty<string>());
+
+        var woundIrrRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            woundIrrFact,
+            [new Cm3OperationEvidence("ev-irr1", "op-irr-wound", "s-1", "action", "冲洗创面周围", 0, 6, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution)],
+            snapshot));
+        woundIrrRes.Candidates.Select(c => c.CodeExpression).Should().NotContain("96.44");
+        woundIrrRes.Status.Should().NotBe(Cm3MatchStatus.ExactMatch);
+
+        // 2. 腹腔冲洗（AuxiliaryStep）-> 命中 54.25（冲洗 -> 腹膜的），但因辅助边界操作强制 ReviewRequired，且绝不出 96.44
+        var peritonealIrrFact = woundIrrFact with
+        {
+            FactId = "op-irr-abdomen",
+            Target = new("腹腔", "Peritoneal cavity"),
+            AnatomicalSite = "腹腔",
+            EvidenceIds = ["ev-irr2"]
+        };
+        var peritonealIrrRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            peritonealIrrFact,
+            [new Cm3OperationEvidence("ev-irr2", "op-irr-abdomen", "s-1", "action", "腹腔冲洗", 0, 4, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution)],
+            snapshot));
+        peritonealIrrRes.Candidates.Select(c => c.CodeExpression).Should().Contain("54.25");
+        peritonealIrrRes.Candidates.Select(c => c.CodeExpression).Should().NotContain("96.44");
+        peritonealIrrRes.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        peritonealIrrRes.ReviewReasons.Should().Contain(r => r.StartsWith("AuxiliaryStep:", StringComparison.Ordinal));
+
+        // 3. 腹壁手术切口缝合（即使以 Independent 传入）-> 严禁命中 59.3（缝合,凯利-斯托克尔 尿道）
+        var sutureFact = new Cm3OperationFact(
+            FactId: "op-suture",
+            SessionId: "s-1",
+            Action: new("缝合", "Suture"),
+            Target: new("腹壁切口", "Abdominal incision"),
+            AnatomicalSite: "腹壁切口",
+            Subsite: null,
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: "腹腔镜",
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-sut"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.85,
+            ReviewFlags: Array.Empty<string>());
+
+        var sutureRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            sutureFact,
+            [new Cm3OperationEvidence("ev-sut", "op-suture", "s-1", "action", "缝合腹壁手术切口", 0, 8, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution)],
+            snapshot));
+        sutureRes.Candidates.Select(c => c.CodeExpression).Should().NotContain("59.3");
+    }
+
+    [Fact]
+    public async Task RealWorkbook_LaparoscopicExploration_BlocksOpen5411_Hits5421WhenIndependent_AndBlocksComponentStep()
+    {
+        var snapshot = RealSnapshot.Value;
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+
+        var indepExploreFact = new Cm3OperationFact(
+            FactId: "op-lap-exp",
+            SessionId: "s-1",
+            Action: new("探查", "Exploration"),
+            Target: new("腹腔", "Abdomen"),
+            AnatomicalSite: "腹腔",
+            Subsite: null,
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: "腹腔镜",
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-exp"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.9,
+            ReviewFlags: Array.Empty<string>());
+
+        var indepRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            indepExploreFact,
+            [new Cm3OperationEvidence("ev-exp", "op-lap-exp", "s-1", "action", "腹腔镜腹腔探查", 0, 7, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution)],
+            snapshot));
+
+        indepRes.Candidates.Select(c => c.CodeExpression).Should().NotContain("54.11");
+        indepRes.Candidates.Select(c => c.CodeExpression).Should().Contain("54.21");
+
+        // 作为主手术常规组成步骤（ComponentStep）-> 不单独编码，Candidates 为空
+        var componentStepFact = indepExploreFact with { FactId = "op-comp-exp", Independence = Cm3Independence.ComponentStep };
+        var compRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            componentStepFact,
+            [new Cm3OperationEvidence("ev-exp", "op-comp-exp", "s-1", "action", "腹腔镜腹腔探查", 0, 7, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution)],
+            snapshot));
+
+        compRes.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        compRes.Candidates.Should().BeEmpty();
+        compRes.ReviewReasons.Should().Contain(r => r.StartsWith("ComponentStep:", StringComparison.Ordinal));
+
+        // 腹腔镜创面检查（局部创面核查，非诊断性腹腔镜检查）-> 严禁误召回 54.21
+        var woundInspectFact = indepExploreFact with
+        {
+            FactId = "op-wound-inspect",
+            Action = new("检查", "Inspection"),
+            Target = new("创面", "Wound"),
+            AnatomicalSite = "创面",
+            Independence = Cm3Independence.AuxiliaryStep
+        };
+        var woundRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            woundInspectFact,
+            [new Cm3OperationEvidence("ev-wi", "op-wound-inspect", "s-1", "action", "检查创面无活动性出血", 0, 9, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution)],
+            snapshot));
+        woundRes.Candidates.Select(c => c.CodeExpression).Should().NotContain("54.21");
+    }
 }
