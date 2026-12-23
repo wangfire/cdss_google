@@ -29,6 +29,7 @@
     <ProjectReference Include="..\..\src\ICD.Engine.Parsing\ICD.Engine.Parsing.csproj" />
     <ProjectReference Include="..\..\src\ICD.Engine.Matching\ICD.Engine.Matching.csproj" />
     <ProjectReference Include="..\..\src\ICD.Engine.Rules\ICD.Engine.Rules.csproj" />
+    <ProjectReference Include="..\..\src\ICD.Engine.AI\ICD.Engine.AI.csproj" />
     <ProjectReference Include="..\..\src\ICD.Engine.Infrastructure\ICD.Engine.Infrastructure.csproj" />
   </ItemGroup>
 

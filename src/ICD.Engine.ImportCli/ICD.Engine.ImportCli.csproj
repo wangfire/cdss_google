@@ -6,6 +6,7 @@
     <ProjectReference Include="..\ICD.Engine.Parsing\ICD.Engine.Parsing.csproj" />
     <ProjectReference Include="..\ICD.Engine.Matching\ICD.Engine.Matching.csproj" />
     <ProjectReference Include="..\ICD.Engine.Rules\ICD.Engine.Rules.csproj" />
+    <ProjectReference Include="..\ICD.Engine.AI\ICD.Engine.AI.csproj" />
     <ProjectReference Include="..\ICD.Engine.Infrastructure\ICD.Engine.Infrastructure.csproj" />
   </ItemGroup>
 
