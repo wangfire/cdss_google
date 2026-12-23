@@ -13,6 +13,14 @@ using ICD.Engine.Rules;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
+// Explicit CM3 M3 independent persistence commands (cannot trigger diagnostic default import).
+if (ICD.Engine.ImportCli.Cm3.Cm3PersistenceCommand.CanHandle(args))
+{
+    Console.OutputEncoding = System.Text.Encoding.UTF8;
+    Environment.ExitCode = ICD.Engine.ImportCli.Cm3.Cm3PersistenceCommand.Run(args, Console.Out, Console.Error);
+    return;
+}
+
 // Explicit CM3 V2 label validation and layered evaluation cannot enter any import command.
 if (args.Any(a => a.StartsWith("--cm3-validate-labels", StringComparison.OrdinalIgnoreCase)))
 {

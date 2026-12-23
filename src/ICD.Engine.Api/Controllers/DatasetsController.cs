@@ -22,22 +22,54 @@ public sealed class DatasetsController : ControllerBase
     [HttpGet("index/nodes/{sourceId:int}/path")]
     public async Task<ActionResult<IndexNodePathDto>> GetNodePath(int sourceId, [FromQuery] long? datasetVersionId, CancellationToken ct)
     {
-        var result = await _queryService.GetNodePathAsync(sourceId, datasetVersionId, ct);
-        return result is null ? NotFound() : Ok(result);
+        try
+        {
+            var result = await _queryService.GetNodePathAsync(sourceId, datasetVersionId, ct);
+            return result is null ? NotFound() : Ok(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
     }
 
     [HttpGet("index/nodes/{sourceId:int}/children")]
     public async Task<ActionResult<IReadOnlyList<IndexNodeSummaryDto>>> GetChildren(int sourceId, [FromQuery] long? datasetVersionId, CancellationToken ct)
-        => Ok(await _queryService.GetChildrenAsync(sourceId, datasetVersionId, ct));
+    {
+        try
+        {
+            return Ok(await _queryService.GetChildrenAsync(sourceId, datasetVersionId, ct));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
 
     [HttpGet("index/search")]
     public async Task<ActionResult<IReadOnlyList<IndexNodeSummaryDto>>> Search([FromQuery] string keyword, [FromQuery] int limit = 20, [FromQuery] long? datasetVersionId = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(keyword)) return BadRequest("keyword is required.");
-        return Ok(await _queryService.SearchNodesAsync(keyword, limit, datasetVersionId, ct));
+        try
+        {
+            return Ok(await _queryService.SearchNodesAsync(keyword, limit, datasetVersionId, ct));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
     }
 
     [HttpGet("clinical/by-subcategory/{subcat}")]
     public async Task<ActionResult<IReadOnlyList<ClinicalCodeDto>>> GetClinicalBySubcat(string subcat, [FromQuery] long? datasetVersionId, CancellationToken ct)
-        => Ok(await _queryService.GetClinicalBySubcategoryAsync(subcat, datasetVersionId, ct));
+    {
+        try
+        {
+            return Ok(await _queryService.GetClinicalBySubcategoryAsync(subcat, datasetVersionId, ct));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
 }

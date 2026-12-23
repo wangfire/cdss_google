@@ -1,3 +1,4 @@
+using ICD.Engine.Domain.Cm3.Entities;
 using ICD.Engine.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 
@@ -24,6 +25,13 @@ public sealed class IcdEngineDbContext : DbContext
     public DbSet<IcdMorphologyTerm> MorphologyTerms => Set<IcdMorphologyTerm>();
     public DbSet<IcdDrugChemicalEntry> DrugChemicalEntries => Set<IcdDrugChemicalEntry>();
     public DbSet<IcdAbortionEntry> AbortionEntries => Set<IcdAbortionEntry>();
+
+    // CM3 物理独立持久化表（V1.0 §9.2）
+    public DbSet<Cm3IndexNodeEntity> Cm3IndexNodes => Set<Cm3IndexNodeEntity>();
+    public DbSet<Cm3IndexClosureEntity> Cm3IndexClosures => Set<Cm3IndexClosureEntity>();
+    public DbSet<Cm3IndexCodeExpressionEntity> Cm3IndexCodeExpressions => Set<Cm3IndexCodeExpressionEntity>();
+    public DbSet<Cm3IndexDirectiveEntity> Cm3IndexDirectives => Set<Cm3IndexDirectiveEntity>();
+    public DbSet<Cm3IndexQualityIssueEntity> Cm3IndexQualityIssues => Set<Cm3IndexQualityIssueEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -131,6 +139,37 @@ public sealed class IcdEngineDbContext : DbContext
         {
             e.ToTable("IcdAbortionEntry", "dbo");
             e.HasKey(x => x.Id);
+        });
+
+        // CM3 物理独立表映射
+        modelBuilder.Entity<Cm3IndexNodeEntity>(e =>
+        {
+            e.ToTable("Cm3IndexNode", "dbo");
+            e.HasKey(x => new { x.DatasetVersionId, x.SourceId });
+        });
+
+        modelBuilder.Entity<Cm3IndexClosureEntity>(e =>
+        {
+            e.ToTable("Cm3IndexClosure", "dbo");
+            e.HasKey(x => new { x.DatasetVersionId, x.DescendantSourceId, x.AncestorSourceId });
+        });
+
+        modelBuilder.Entity<Cm3IndexCodeExpressionEntity>(e =>
+        {
+            e.ToTable("Cm3IndexCodeExpression", "dbo");
+            e.HasKey(x => new { x.DatasetVersionId, x.SourceId, x.ExpressionSeq });
+        });
+
+        modelBuilder.Entity<Cm3IndexDirectiveEntity>(e =>
+        {
+            e.ToTable("Cm3IndexDirective", "dbo");
+            e.HasKey(x => new { x.DatasetVersionId, x.SourceId, x.EdgeSeq });
+        });
+
+        modelBuilder.Entity<Cm3IndexQualityIssueEntity>(e =>
+        {
+            e.ToTable("Cm3IndexQualityIssue", "dbo");
+            e.HasKey(x => new { x.DatasetVersionId, x.SourceId, x.IssueSeq });
         });
     }
 }

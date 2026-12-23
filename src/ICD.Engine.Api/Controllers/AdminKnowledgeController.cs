@@ -46,8 +46,15 @@ public sealed class AdminKnowledgeController : ControllerBase
     [HttpGet("datasets/{versionId:long}/quality-report")]
     public async Task<ActionResult<DatasetQualityReportDto>> GetQualityReport(long versionId, CancellationToken ct)
     {
-        var report = await _queryService.GetQualityReportAsync(versionId, ct);
-        return report is null ? NotFound() : Ok(report);
+        try
+        {
+            var report = await _queryService.GetQualityReportAsync(versionId, ct);
+            return report is null ? NotFound() : Ok(report);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
     }
 
     [HttpPost("index/redirects/{edgeId:long}/review")]

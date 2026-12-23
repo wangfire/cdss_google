@@ -40,11 +40,12 @@ public sealed class DatasetQueryService : IDatasetQueryService
     public async Task<DatasetQualityReportDto?> GetQualityReportAsync(long datasetVersionId, CancellationToken ct)
     {
         await using var conn = new SqlConnection(_connectionString);
-        var ver = await conn.QuerySingleOrDefaultAsync<(long Id, string VersionCode, string ImportStatus, bool IsActive, int RecordCount)?>(
-            "SELECT Id, VersionCode, ImportStatus, IsActive, RecordCount FROM dbo.IcdDatasetVersion WHERE Id = @Id;",
+        var ver = await conn.QuerySingleOrDefaultAsync<(long Id, string DatasetType, string VersionCode, string ImportStatus, bool IsActive, int RecordCount)?>(
+            "SELECT Id, DatasetType, VersionCode, ImportStatus, IsActive, RecordCount FROM dbo.IcdDatasetVersion WHERE Id = @Id;",
             new { Id = datasetVersionId });
 
         if (ver is null) return null;
+        ValidateDatasetType(datasetVersionId, ver.Value.DatasetType, "COMMON_INDEX");
 
         var totalCodes = await conn.ExecuteScalarAsync<int>(
             "SELECT COUNT(*) FROM dbo.IcdIndexNodeCode WHERE DatasetVersionId = @Id;", new { Id = datasetVersionId });
@@ -178,8 +179,7 @@ public sealed class DatasetQueryService : IDatasetQueryService
     public async Task<IReadOnlyList<ClinicalCodeDto>> GetClinicalBySubcategoryAsync(string subcategoryPrefix, long? datasetVersionId, CancellationToken ct)
     {
         await using var conn = new SqlConnection(_connectionString);
-        var verId = datasetVersionId ?? await conn.ExecuteScalarAsync<long?>(
-            "SELECT TOP 1 Id FROM dbo.IcdDatasetVersion WHERE DatasetType = 'CLINICAL_V2' AND IsActive = 1 ORDER BY Id DESC;");
+        var verId = await ResolveClinicalVersionIdAsync(conn, datasetVersionId);
         if (!verId.HasValue) return Array.Empty<ClinicalCodeDto>();
 
         return (await conn.QueryAsync<ClinicalCodeDto>(@"
@@ -191,10 +191,47 @@ public sealed class DatasetQueryService : IDatasetQueryService
             new { VerId = verId.Value, Subcat = subcategoryPrefix.Trim() })).ToList();
     }
 
+    /// <summary>
+    /// V1.0 §9.4 / E020 诊断与 CM3 跨类型强隔离校验：显式传入非预期 DatasetType（如 CM3_INDEX）时必须明确拒绝。
+    /// </summary>
+    public static void ValidateDatasetType(long datasetVersionId, string? actualDatasetType, string expectedDatasetType)
+    {
+        if (actualDatasetType is null) return;
+        if (!string.Equals(actualDatasetType.Trim(), expectedDatasetType, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"DatasetVersionId={datasetVersionId} belongs to dataset type '{actualDatasetType}', expected '{expectedDatasetType}'. Cross-dataset query is rejected.",
+                nameof(datasetVersionId));
+        }
+    }
+
     private static async Task<long?> ResolveCommonVersionIdAsync(SqlConnection conn, long? datasetVersionId)
     {
-        if (datasetVersionId.HasValue) return datasetVersionId;
+        if (datasetVersionId.HasValue)
+        {
+            var actualType = await conn.ExecuteScalarAsync<string?>(
+                "SELECT DatasetType FROM dbo.IcdDatasetVersion WHERE Id = @Id;",
+                new { Id = datasetVersionId.Value });
+            if (actualType is null) return null;
+            ValidateDatasetType(datasetVersionId.Value, actualType, "COMMON_INDEX");
+            return datasetVersionId.Value;
+        }
         return await conn.ExecuteScalarAsync<long?>(
             "SELECT TOP 1 Id FROM dbo.IcdDatasetVersion WHERE DatasetType = 'COMMON_INDEX' AND IsActive = 1 ORDER BY Id DESC;");
+    }
+
+    private static async Task<long?> ResolveClinicalVersionIdAsync(SqlConnection conn, long? datasetVersionId)
+    {
+        if (datasetVersionId.HasValue)
+        {
+            var actualType = await conn.ExecuteScalarAsync<string?>(
+                "SELECT DatasetType FROM dbo.IcdDatasetVersion WHERE Id = @Id;",
+                new { Id = datasetVersionId.Value });
+            if (actualType is null) return null;
+            ValidateDatasetType(datasetVersionId.Value, actualType, "CLINICAL_V2");
+            return datasetVersionId.Value;
+        }
+        return await conn.ExecuteScalarAsync<long?>(
+            "SELECT TOP 1 Id FROM dbo.IcdDatasetVersion WHERE DatasetType = 'CLINICAL_V2' AND IsActive = 1 ORDER BY Id DESC;");
     }
 }
