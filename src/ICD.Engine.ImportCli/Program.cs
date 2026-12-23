@@ -13,6 +13,14 @@ using ICD.Engine.Rules;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
+// Explicit CM3 V2 dual-engine offline runner cannot enter any import or scoring command.
+if (args.Any(a => a.StartsWith("--cm3-run-v2", StringComparison.OrdinalIgnoreCase)))
+{
+    Console.OutputEncoding = System.Text.Encoding.UTF8;
+    Environment.ExitCode = ICD.Engine.ImportCli.Cm3.Cm3RunV2Command.Run(args, Console.Out, Console.Error);
+    return;
+}
+
 // Explicit CM3 operation/path evidence review cannot enter any import or scoring command.
 if (args.Any(a => a.StartsWith("--cm3-review", StringComparison.OrdinalIgnoreCase)))
 {

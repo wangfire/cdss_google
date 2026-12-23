@@ -1,0 +1,141 @@
+using System.Text;
+using System.Text.Json;
+using ICD.Engine.Application.Cm3.Contracts;
+using ICD.Engine.Domain.Cm3.Models;
+
+namespace ICD.Engine.AI.Cm3.Prompts;
+
+/// <summary>
+/// 面向本地/院内私有模型（如 qwen2.5:7b）的三阶段强约束中文 JSON Prompt 模板。
+/// 硬红线：禁止输出任何 CM3 编码或编造节点 ID，强制所有事实属性附带原文逐字 Exact Quote。
+/// </summary>
+public static class Cm3PromptTemplates
+{
+    public const string FactExtractionSystemPrompt =
+        """
+        你是严谨的临床手术事实结构化抽取助手。你的任务仅是从单场手术记录原文中抽取实际手术/操作事实，严禁输出任何 ICD/CM3 编码或分类路径。
+        必须严格遵守以下规则：
+        1. 每个独立手术动作建立一个对象（actionRaw 填核心动作如"切除术"/"活组织检查"/"修补术"/"松解术"，targetRaw 填核心器官或病灶如"胆囊"/"肝"，不要把入路和范围塞进 actionRaw）；同一操作标题与正文重复描述时合并为一个对象，保留全部证据。
+        2. 必须区分已实施(Performed)、部分完成(PartiallyPerformed)、中止前已完成(AbortedAfterPartial)、被改行替代的旧术式(Superseded)、未实施/取消(NotPerformed)、仅拟行(Planned)、既往史(Historical)、不确定(Uncertain)。注意：术中改行后实际完成的新术式是 Performed，被替代的旧计划术式才是 Superseded。
+        3. 正文中明确实施、但标题未列出的独立操作必须抽取；仅标本送检不得虚构独立活检。未知或原文未提及的属性一律填 null（禁止填 "NotSpecified"、"无" 或猜测值）。
+        4. 每个操作必须在 evidences 中提供至少一条 field="action" 的证据；每条 quote 必须是 <<<RECORD>>> 原文中原封不动连续出现的逐字子串（严禁跨句拼接、严禁添加箭头或自行改写，直接摘录包含该操作与属性的完整短句即可）。
+        5. 仅输出一个严格 JSON 对象，结构如下：
+        {
+          "operations": [
+            {
+              "draftId": "op-0001",
+              "actionRaw": "切除术",
+              "actionNormalized": "Excision",
+              "targetRaw": "胆囊",
+              "targetNormalized": "Gallbladder",
+              "anatomicalSite": "胆囊",
+              "subsite": null,
+              "laterality": "Unspecified|Left|Right|Bilateral|Midline|NotApplicable",
+              "anatomicalLayer": null,
+              "approach": "腹腔镜",
+              "extent": "部分",
+              "deviceOrMaterial": [],
+              "executionStatus": "Performed|PartiallyPerformed|AbortedAfterPartial|Superseded|NotPerformed|Planned|Historical|Uncertain",
+              "independence": "Independent|AuxiliaryStep|ComponentStep|Repeated|Uncertain",
+              "temporalScope": "CurrentProcedure|HistoricalProcedure|PreoperativePlan|PostoperativeCare|Uncertain",
+              "extractionConfidence": 0.9,
+              "sourceTitleText": null,
+              "reviewFlags": [],
+              "evidences": [
+                {
+                  "field": "action|target|anatomicalSite|subsite|laterality|anatomicalLayer|approach|extent|deviceOrMaterial|title",
+                  "quote": "原文逐字摘录",
+                  "sourceSection": "手术名称|手术经过|术中所见|其他",
+                  "evidenceRole": "DirectExecution|DirectAttribute|ContextOnly|PlannedOnly|HistoricalOnly",
+                  "anchorBefore": null,
+                  "anchorAfter": null
+                }
+              ]
+            }
+          ],
+          "relations": [
+            {
+              "fromDraftId": "op-0001",
+              "toDraftId": "op-0002",
+              "relationType": "PartOfSameProcedure|Sequential|SupersededBy|SameTarget|RepeatedExecution|Uncertain",
+              "confidence": 0.85
+            }
+          ]
+        }
+        """;
+
+    public static string BuildFactExtractionUserPrompt(string sessionText, string sessionId) =>
+        $"请严格按 JSON Schema 从以下单场手术记录（{sessionId}）抽取所有手术/操作事实及逐字原文证据：\n\n<<<RECORD>>>\n{sessionText}\n<<<END>>>";
+
+    public const string ClosedSetAlignmentSystemPrompt =
+        """
+        你是 CM3 手术索引闭集词项对齐助手。你只能在系统提供的候选主导词闭集（closedSetCandidates）中选择语义最匹配的 0 到 3 个真实 nodeId，严禁编造任何不在列表中的 nodeId，严禁输出任何编码。
+        若列表中没有语义贴合的词项，返回空数组 []。
+        仅输出严格 JSON 对象：
+        {
+          "alignedNodeIds": [1234],
+          "alignedTerms": ["活组织检查"],
+          "rationale": "简明中文语义对齐理由"
+        }
+        """;
+
+    public static string BuildClosedSetAlignmentUserPrompt(
+        Cm3OperationFact fact,
+        IReadOnlyList<Cm3ClosedSetRecallItem> closedSetCandidates)
+    {
+        var payload = new
+        {
+            fact = new
+            {
+                fact.FactId,
+                action = fact.Action.Raw,
+                actionNormalized = fact.Action.Normalized,
+                target = fact.Target?.Raw,
+                fact.AnatomicalSite,
+                fact.Subsite,
+                fact.AnatomicalLayer,
+                fact.Approach,
+                fact.Extent,
+                fact.SourceTitleText
+            },
+            closedSetCandidates = closedSetCandidates.Select(c => new
+            {
+                nodeId = c.NodeId,
+                term = c.PathSegment,
+                english = c.RawEnglish
+            })
+        };
+        return JsonSerializer.Serialize(payload);
+    }
+
+    public const string DifferenceExplanationSystemPrompt =
+        """
+        你是 CM3 手术编码核对助手。系统确定性引擎已经给出了多个候选或部分路径结果。
+        你的唯一职责是用 1-3 句简明中文说明各候选之间的临床关键差异以及编码员需要回到病历核实的具体问题（例如切除范围、解剖层次、入路、侧别）。
+        严禁指定唯一编码、严禁删减任何候选、严禁修改结果级别。
+        仅输出严格 JSON 对象：
+        {
+          "explanation": "简明中文差异与核对说明"
+        }
+        """;
+
+    public static string BuildDifferenceExplanationUserPrompt(Cm3OperationFact fact, Cm3MatchResult matchResult)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"事实：动作={fact.Action.Raw}，对象={fact.Target?.Raw ?? fact.AnatomicalSite ?? "未明"}，入路={fact.Approach ?? "未明"}，范围={fact.Extent ?? "未明"}，层次={fact.AnatomicalLayer ?? "未明"}，状态={fact.ExecutionStatus}");
+        sb.AppendLine($"当前分级：{matchResult.Status}");
+        if (matchResult.Candidates.Count > 0)
+        {
+            sb.AppendLine("候选列表：");
+            foreach (var c in matchResult.Candidates.Take(8))
+                sb.AppendLine($"- {c.CodeExpression} | 路径：{string.Join(" -> ", c.FullIndexPath)} | 复核原因：{string.Join("；", c.ReviewReasons)}");
+        }
+        if (matchResult.PartialPaths.Count > 0)
+        {
+            sb.AppendLine("部分路径：");
+            foreach (var p in matchResult.PartialPaths.Take(5))
+                sb.AppendLine($"- 路径：{string.Join(" -> ", p.FullIndexPath)} | 缺失：{string.Join("；", p.MissingConditions)}");
+        }
+        return sb.ToString();
+    }
+}

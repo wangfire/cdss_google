@@ -102,6 +102,11 @@ public interface ICm3EvidenceGrounder
 public interface ICm3IndexMatcher
 {
     Task<Cm3MatchResult> MatchAsync(Cm3IndexMatchRequest request, CancellationToken ct = default);
+
+    IReadOnlyList<Cm3ClosedSetRecallItem> GetClosedSetCandidates(
+        Cm3OperationFact fact,
+        Cm3KnowledgeSnapshot snapshot,
+        int limit = 25);
 }
 
 /// <summary>CM3 独立知识快照提供者接口（与诊断 IKnowledgeSnapshotProvider 物理分离）。</summary>

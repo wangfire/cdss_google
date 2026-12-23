@@ -1,0 +1,380 @@
+using FluentAssertions;
+using ICD.Engine.AI.Cm3;
+using ICD.Engine.AI.Cm3.Schemas;
+using ICD.Engine.Application.Cm3.Contracts;
+using ICD.Engine.Application.Cm3.Matching;
+using ICD.Engine.Application.Cm3.Options;
+using ICD.Engine.Domain.Cm3.Models;
+using ICD.Engine.Infrastructure.Cm3.Snapshot;
+using ICD.Engine.Infrastructure.Cm3.Terminology;
+using ICD.Engine.Matching.Cm3;
+using ICD.Engine.Parsing.Cm3.EvidenceGrounding;
+using ICD.Engine.Parsing.Cm3.FactAssembly;
+using ICD.Engine.Parsing.Cm3.SectionRecognition;
+using ICD.Engine.Parsing.Cm3.SessionSegmentation;
+
+namespace ICD.Engine.UnitTests;
+
+public sealed class Cm3V2FactExtractionAndDualEngineTests
+{
+    private static readonly Lazy<FileCm3KnowledgeSnapshotProvider> RealProvider = new(() =>
+        new FileCm3KnowledgeSnapshotProvider(ResolveWorkbookPath()));
+
+    private static string ResolveWorkbookPath()
+    {
+        foreach (var root in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+        {
+            var dir = new DirectoryInfo(root);
+            while (dir is not null)
+            {
+                var candidate = Path.Combine(dir.FullName, "knowledge", "CM3手术索引表.xlsx");
+                if (File.Exists(candidate)) return candidate;
+                dir = dir.Parent;
+            }
+        }
+        throw new FileNotFoundException("未找到 knowledge/CM3手术索引表.xlsx");
+    }
+
+    [Fact]
+    public void E011_UnverifiedAttributeQuote_IsStrippedAndCannotFilterPath_UnverifiedActionIsRejected()
+    {
+        const string record = "手术名称：胆囊切除术\n手术经过：术中顺利完成胆囊切除。";
+        var grounder = new Cm3EvidenceGrounder();
+
+        // 草稿 1：主干 action 在原文中存在，但模型幻觉编造了"腹腔镜"与"左侧" -> 必须剥离，保留主干
+        var draftWithBadAttr = new Cm3OperationDraft(
+            DraftId: "op-1",
+            SessionId: "session-01",
+            Action: new("切除", "Excision"),
+            Target: new("胆囊", "Gallbladder"),
+            AnatomicalSite: "胆囊",
+            Subsite: null,
+            Laterality: Cm3Laterality.Left,
+            AnatomicalLayer: null,
+            Approach: "腹腔镜",
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceDrafts:
+            [
+                new("action", "完成胆囊切除", "手术经过", Cm3EvidenceRole.DirectExecution),
+                new("target", "胆囊", "手术经过", Cm3EvidenceRole.DirectAttribute),
+                new("approach", "腹腔镜下进入", "手术经过", Cm3EvidenceRole.DirectAttribute),
+                new("laterality", "左侧胆囊", "手术经过", Cm3EvidenceRole.DirectAttribute)
+            ],
+            ExtractionConfidence: 0.9,
+            ReviewFlags: Array.Empty<string>());
+
+        // 草稿 2：主干 action 本身不在原文 -> 整条事实必须拒收
+        var draftWithHallucinatedAction = new Cm3OperationDraft(
+            DraftId: "op-2",
+            SessionId: "session-01",
+            Action: new("脾切除"),
+            Target: new("脾"),
+            AnatomicalSite: "脾",
+            Subsite: null,
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: null,
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceDrafts: [new("action", "另行脾切除术", "手术经过", Cm3EvidenceRole.DirectExecution)],
+            ExtractionConfidence: 0.9,
+            ReviewFlags: Array.Empty<string>());
+
+        var grounded = grounder.Verify(record, [draftWithBadAttr, draftWithHallucinatedAction]);
+        grounded.RejectedUnverifiedQuoteCount.Should().Be(1);
+        grounded.Facts.Should().ContainSingle(f => f.FactId == "op-1");
+
+        var kept = grounded.Facts[0];
+        kept.Approach.Should().BeNull();
+        kept.Laterality.Should().Be(Cm3Laterality.Unspecified);
+        kept.ReviewFlags.Should().Contain("EvidenceUnverified:approach");
+        kept.ReviewFlags.Should().Contain("EvidenceUnverified:laterality");
+        kept.Target!.Raw.Should().Be("胆囊");
+    }
+
+    [Fact]
+    public void E012_RepeatedQuote_DisambiguatesWithAnchorOrMarksSpanAmbiguousWithoutGuessing()
+    {
+        const string record = "手术经过：先于左臂清创，后于右臂清创。";
+        var grounder = new Cm3EvidenceGrounder();
+
+        // 1. 不提供锚点 -> 同一 quote 出现 2 次，必须标 SpanAmbiguous 并保留 2 个候选跨度，绝不任选第一个
+        var ambiguousDraft = MakeSingleQuoteDraft("op-amb", "session-01", "清创", "清创", anchorBefore: null);
+        var ambRes = grounder.Verify(record, [ambiguousDraft]);
+        ambRes.Facts.Should().ContainSingle();
+        var ambEv = ambRes.Evidences.Single();
+        ambEv.VerificationStatus.Should().Be(Cm3EvidenceVerification.SpanAmbiguous);
+        ambEv.Start.Should().BeNull();
+        ambEv.CandidateSpans.Should().HaveCount(2);
+
+        // 2. 提供锚点 "右臂" -> 精准定位到第二次出现的 UTF-16 坐标
+        var disambDraft = MakeSingleQuoteDraft("op-ok", "session-01", "清创", "清创", anchorBefore: "右臂");
+        var okRes = grounder.Verify(record, [disambDraft]);
+        var okEv = okRes.Evidences.Single();
+        okEv.VerificationStatus.Should().Be(Cm3EvidenceVerification.Verified);
+        okEv.Start.Should().Be(record.LastIndexOf("清创", StringComparison.Ordinal));
+        record.Substring(okEv.Start!.Value, okEv.Length!.Value).Should().Be("清创");
+    }
+
+    [Fact]
+    public void E007_And_E010_MultiSessionSegmentation_KeepsCrossSessionIsolatedAndPreservesSameCode()
+    {
+        const string multiRecord =
+            "手术记录\n手术时间：2026-06-03 09:00\n手术名称：清创术\n手术经过：腹腔镜下探查，右侧创面清创完成。\n\n" +
+            "手术记录\n手术时间：2026-06-08 14:00\n手术名称：清创术\n手术经过：再次行创面清创完成。";
+
+        var sessions = Cm3SessionSegmenter.Segment(multiRecord);
+        sessions.Should().HaveCount(2);
+        sessions[0].BoundaryUncertain.Should().BeFalse();
+        sessions[1].BoundaryUncertain.Should().BeFalse();
+
+        // E010: 在 session-02 里尝试借用 session-01 的"腹腔镜"与"右侧" -> 反查必须失败并置空！
+        var crossSessionDraft = new Cm3OperationDraft(
+            DraftId: "op-s2",
+            SessionId: "session-02",
+            Action: new("清创"),
+            Target: null,
+            AnatomicalSite: null,
+            Subsite: null,
+            Laterality: Cm3Laterality.Right,
+            AnatomicalLayer: null,
+            Approach: "腹腔镜",
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceDrafts:
+            [
+                new("action", "再次行创面清创完成", "手术经过", Cm3EvidenceRole.DirectExecution),
+                new("approach", "腹腔镜下", "手术经过", Cm3EvidenceRole.DirectAttribute),
+                new("laterality", "右侧", "手术经过", Cm3EvidenceRole.DirectAttribute)
+            ],
+            ExtractionConfidence: 0.88,
+            ReviewFlags: Array.Empty<string>());
+
+        var grounder = new Cm3EvidenceGrounder();
+        var res = grounder.VerifyInSessions(multiRecord, sessions, [crossSessionDraft]);
+        res.Facts.Should().ContainSingle();
+        res.Facts[0].Approach.Should().BeNull();
+        res.Facts[0].Laterality.Should().Be(Cm3Laterality.Unspecified);
+        res.Facts[0].ReviewFlags.Should().Contain("EvidenceUnverified:approach");
+        res.Facts[0].ReviewFlags.Should().Contain("EvidenceUnverified:laterality");
+    }
+
+    [Fact]
+    public async Task E001_E002_E003_E008_DualEngine_FirstEndToEndCase_WithMockAi()
+    {
+        const string text =
+            "手术名称：腹腔镜下胆囊全部切除术\n" +
+            "手术经过：术中改行腹腔镜下胆囊部分切除术并完成。另在腹腔镜下行肝活组织检查。原拟行的其他操作取消。";
+
+        const string mockJson =
+            """
+            {
+              "operations": [
+                {
+                  "draftId": "op-0001",
+                  "actionRaw": "切除术",
+                  "actionNormalized": "Cholecystectomy",
+                  "targetRaw": "胆囊",
+                  "targetNormalized": "Gallbladder",
+                  "anatomicalSite": "胆囊",
+                  "laterality": "NotApplicable",
+                  "approach": "腹腔镜",
+                  "extent": "全部",
+                  "executionStatus": "Superseded",
+                  "independence": "Independent",
+                  "temporalScope": "CurrentProcedure",
+                  "extractionConfidence": 0.92,
+                  "sourceTitleText": "胆囊全部切除术",
+                  "evidences": [
+                    { "field": "action", "quote": "胆囊全部切除术", "sourceSection": "手术名称", "evidenceRole": "PlannedOnly" }
+                  ]
+                },
+                {
+                  "draftId": "op-0002",
+                  "actionRaw": "切除术",
+                  "actionNormalized": "Cholecystectomy",
+                  "targetRaw": "胆囊",
+                  "targetNormalized": "Gallbladder",
+                  "anatomicalSite": "胆囊",
+                  "laterality": "NotApplicable",
+                  "approach": "腹腔镜",
+                  "extent": "部分",
+                  "executionStatus": "Performed",
+                  "independence": "Independent",
+                  "temporalScope": "CurrentProcedure",
+                  "extractionConfidence": 0.96,
+                  "evidences": [
+                    { "field": "action", "quote": "术中改行腹腔镜下胆囊部分切除术并完成", "sourceSection": "手术经过", "evidenceRole": "DirectExecution" },
+                    { "field": "target", "quote": "胆囊", "sourceSection": "手术经过", "evidenceRole": "DirectAttribute", "anchorAfter": "部分切除术" },
+                    { "field": "approach", "quote": "腹腔镜", "sourceSection": "手术经过", "evidenceRole": "DirectAttribute", "anchorBefore": "改行" },
+                    { "field": "extent", "quote": "部分", "sourceSection": "手术经过", "evidenceRole": "DirectAttribute", "anchorBefore": "胆囊" }
+                  ]
+                },
+                {
+                  "draftId": "op-0003",
+                  "actionRaw": "活组织检查",
+                  "actionNormalized": "Biopsy",
+                  "targetRaw": "肝",
+                  "targetNormalized": "Liver",
+                  "anatomicalSite": "肝",
+                  "laterality": "NotApplicable",
+                  "approach": "腹腔镜",
+                  "executionStatus": "Performed",
+                  "independence": "Independent",
+                  "temporalScope": "CurrentProcedure",
+                  "extractionConfidence": 0.95,
+                  "evidences": [
+                    { "field": "action", "quote": "另在腹腔镜下行肝活组织检查", "sourceSection": "手术经过", "evidenceRole": "DirectExecution" },
+                    { "field": "target", "quote": "肝", "sourceSection": "手术经过", "evidenceRole": "DirectAttribute" },
+                    { "field": "approach", "quote": "腹腔镜", "sourceSection": "手术经过", "evidenceRole": "DirectAttribute", "anchorBefore": "另在" }
+                  ]
+                },
+                {
+                  "draftId": "op-0004",
+                  "actionRaw": "其他操作",
+                  "executionStatus": "NotPerformed",
+                  "independence": "Independent",
+                  "temporalScope": "PreoperativePlan",
+                  "extractionConfidence": 0.90,
+                  "evidences": [
+                    { "field": "action", "quote": "原拟行的其他操作取消", "sourceSection": "手术经过", "evidenceRole": "PlannedOnly" }
+                  ]
+                }
+              ],
+              "relations": [
+                { "fromDraftId": "op-0001", "toDraftId": "op-0002", "relationType": "SupersededBy", "confidence": 0.95 }
+              ]
+            }
+            """;
+
+        var mockClient = new StubPrivateModelClient(new Cm3PrivateModelResponse(true, mockJson));
+        var aiAssist = new Cm3SemanticAssistService(mockClient);
+        var extractor = new Cm3OperationFactExtractor(aiAssist, new Cm3EvidenceGrounder());
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+        var orchestrator = new Cm3DualEngineOrchestrator(RealProvider.Value, extractor, matcher, aiAssist);
+
+        var run = await orchestrator.RunAsync(new Cm3ExtractionRequest(text, "SIM-E2E-1", AllowAiAssist: true));
+        run.AiDegraded.Should().BeFalse();
+        run.Extraction.Facts.Should().HaveCount(4);
+        run.Extraction.Relations.Should().ContainSingle(r => r.RelationType == Cm3RelationType.SupersededBy);
+
+        var byId = run.MatchResults.ToDictionary(m => m.FactId);
+        // 旧术式 Superseded 与取消项 NotPerformed 均不进入已实施出码
+        byId["op-0001"].Candidates.Should().BeEmpty();
+        byId["op-0004"].Candidates.Should().BeEmpty();
+
+        // 改行后完成的胆囊部分切除 -> 51.24 ExactMatch
+        byId["op-0002"].Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        byId["op-0002"].Candidates.Should().ContainSingle(c => c.CodeExpression == "51.24");
+
+        // 正文独有的腹腔镜下肝活组织检查 -> 50.14 ExactMatch
+        byId["op-0003"].Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        byId["op-0003"].Candidates.Should().ContainSingle(c => c.CodeExpression == "50.14");
+    }
+
+    [Fact]
+    public async Task E019_AiTimeoutAndInvalidSchema_GracefullyDegradesToDeterministicExtractor()
+    {
+        const string text = "手术名称：腹腔镜下胆囊部分切除术\n手术经过：术中行腹腔镜下胆囊部分切除术。";
+
+        // 1. AI 超时降级
+        var timeoutClient = new StubPrivateModelClient(new Cm3PrivateModelResponse(false, null, Cm3DegradeReason.Timeout, "ModelTimeout"));
+        var extractor1 = new Cm3OperationFactExtractor(new Cm3SemanticAssistService(timeoutClient));
+        var res1 = await extractor1.ExtractAsync(new Cm3ExtractionRequest(text, "R-TO", AllowAiAssist: true));
+        res1.AiDegraded.Should().BeTrue();
+        res1.DegradeReason.Should().Be(Cm3DegradeReason.Timeout);
+        res1.Facts.Should().NotBeEmpty();
+
+        // 2. AI 返回非法 Schema 降级
+        var badSchemaClient = new StubPrivateModelClient(new Cm3PrivateModelResponse(true, "{ \"operations\": [ { \"actionRaw\": \"切除\", \"executionStatus\": \"INVALID_ENUM\" } ] }"));
+        var extractor2 = new Cm3OperationFactExtractor(new Cm3SemanticAssistService(badSchemaClient));
+        var res2 = await extractor2.ExtractAsync(new Cm3ExtractionRequest(text, "R-BAD", AllowAiAssist: true));
+        res2.AiDegraded.Should().BeTrue();
+        res2.DegradeReason.Should().Be(Cm3DegradeReason.InvalidSchema);
+        res2.Facts.Should().NotBeEmpty();
+    }
+
+    [Fact]
+    public async Task PrivacyPolicy_BlocksExternalPublicEndpointWhenAllowExternalIsFalse()
+    {
+        using var client = new OpenAiCompatibleModelClient(new Cm3AiOptions
+        {
+            Enabled = true,
+            Endpoint = "https://api.openai.com/v1",
+            Model = "gpt-4o",
+            AllowExternalEndpoint = false
+        });
+
+        var resp = await client.CompleteAsync(new Cm3PrivateModelRequest("sys", "user"));
+        resp.Success.Should().BeFalse();
+        resp.FailureReason.Should().Be(Cm3DegradeReason.EndpointUnavailable);
+        resp.ErrorCategory.Should().Be("ExternalEndpointBlockedByPrivacyPolicy");
+    }
+
+    [Fact]
+    public void ClosedSetSchemaParser_RejectsHallucinatedNodeIdsOutsideClosedSet()
+    {
+        var allowed = new[]
+        {
+            new Cm3ClosedSetRecallItem(5294, 5295, "活组织检查", "活组织检查", "Biopsy", true)
+        };
+
+        var ok = Cm3AiSchemaParser.TryParseClosedSetAlignment(
+            """{"alignedNodeIds": [999999], "alignedTerms": ["虚构术式"], "rationale": "guess"}""",
+            "op-1", allowed, out var alignment, out var err);
+
+        ok.Should().BeFalse();
+        alignment.Should().BeNull();
+        err.Should().Be("HallucinatedNodeIdRejected");
+    }
+
+    [Fact]
+    public void TextCoordinateMap_PreservesUtf16OffsetsAcrossNewlinesAndFullWidthPunctuation()
+    {
+        const string original = "第一行\r\n  腹腔镜下\n  胆囊  部分切除术（完成）";
+        var map = new Cm3TextCoordinateMap(original);
+        var spans = map.FindAllSpans("腹腔镜下胆囊部分切除术(完成)");
+        spans.Should().ContainSingle();
+        var slice = original.Substring(spans[0].Start, spans[0].Length);
+        slice.Should().StartWith("腹腔镜下").And.EndWith("（完成）");
+    }
+
+    private static Cm3OperationDraft MakeSingleQuoteDraft(
+        string draftId, string sessionId, string action, string quote, string? anchorBefore) =>
+        new(
+            DraftId: draftId,
+            SessionId: sessionId,
+            Action: new(action),
+            Target: null,
+            AnatomicalSite: null,
+            Subsite: null,
+            Laterality: Cm3Laterality.Unspecified,
+            AnatomicalLayer: null,
+            Approach: null,
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceDrafts: [new("action", quote, "手术经过", Cm3EvidenceRole.DirectExecution, anchorBefore, null)],
+            ExtractionConfidence: 0.9,
+            ReviewFlags: Array.Empty<string>());
+
+    private sealed class StubPrivateModelClient(Cm3PrivateModelResponse fixedResponse) : IPrivateModelClient
+    {
+        public bool IsEnabled => true;
+        public string ModelName => "stub-local-7b";
+        public Task<Cm3PrivateModelResponse> CompleteAsync(Cm3PrivateModelRequest request, CancellationToken ct = default) =>
+            Task.FromResult(fixedResponse);
+    }
+}

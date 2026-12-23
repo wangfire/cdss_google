@@ -1,0 +1,229 @@
+using System.Text.RegularExpressions;
+using ICD.Engine.Application.Cm3.Contracts;
+using ICD.Engine.Domain.Cm3.Models;
+using ICD.Engine.Parsing.Cm3.SectionRecognition;
+
+namespace ICD.Engine.Parsing.Cm3.FactAssembly;
+
+/// <summary>
+/// 确定性通用基础手术事实抽取器（用于 AI 关闭或异常降级兜底，V1.0 §10 / E019）。
+/// 严格遵循：不依赖单病例硬编码，所有抽取结果均附带原文 quote 交由 Cm3EvidenceGrounder 校验，绝不出码。
+/// </summary>
+public static class Cm3DeterministicFallbackExtractor
+{
+    private static readonly Regex ClauseSplitRegex = new(@"[。；;！!\r\n]+", RegexOptions.CultureInvariant);
+    private static readonly Regex TitleItemSplitRegex = new(@"[、+＋/，,\r\n]+", RegexOptions.CultureInvariant);
+
+    private static readonly Regex ActionVerbRegex = new(
+        @"(?<action>活组织检查|切除术|切开术|清除术|清创术|修补术|修复术|重建术|复位术|固定术|松解术|引流术|吻合术|缝合术|置换术|移植术|植入术|探查术|剥脱术|清扫术|活检|切除|切开|切断|清除|清创|修补|修复|重建|复位|固定|松解|引流|吻合|缝合|置换|移植|植入|置入|取出|摘除|探查|穿刺|造瘘|扩张)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex NegatedOrCancelledRegex = new(
+        @"(?:取消|未行|未实施|未予|未能|放弃|拒绝|终止未做)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex PlannedRegex = new(
+        @"(?:原拟|拟行|计划行|准备行|择期行)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex HistoricalRegex = new(
+        @"(?:既往曾行|既往行|曾于.*?行|年前行|月前行)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex ChangedToRegex = new(
+        @"(?:术中改行|改为|中转行|转行)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex AbortedRegex = new(
+        @"(?:中止|被迫终止|停止手术)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex ApproachRegex = new(
+        @"(?<approach>腹腔镜下|胸腔镜下|关节镜下|宫腔镜下|内镜下|腹腔镜|胸腔镜|关节镜|宫腔镜|内镜|经皮|开放式|开放性|开腹|开胸|机器人辅助)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex ExtentRegex = new(
+        @"(?<extent>次全|大部|部分|全部|完全|局部|广泛|节段性|楔形)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex OrganTargetRegex = new(
+        @"(?<target>胆囊|甲状腺|乳腺|乳房|阑尾|子宫|卵巢|输卵管|膀胱|肾脏|肾|肝脏|肝|脾脏|脾|胃窦|胃|结肠|直肠|小肠|肠|肺叶|肺|血肿|粘连|骨折|韧带|肌腱|腱|神经|动脉|静脉|淋巴结|皮肤|皮下组织|筋膜|肌肉)",
+        RegexOptions.CultureInvariant);
+
+    public static IReadOnlyList<Cm3OperationDraft> ExtractDrafts(
+        string fullRecordText,
+        Cm3SessionSegment session)
+    {
+        ArgumentNullException.ThrowIfNull(fullRecordText);
+        ArgumentNullException.ThrowIfNull(session);
+
+        var sections = Cm3SectionRecognizer.Recognize(fullRecordText, session);
+        var drafts = new List<Cm3OperationDraft>();
+        var draftSeq = 0;
+
+        // 1. 解析手术经过（优先正文实施事实）
+        foreach (var sec in sections.Where(s => s.Kind == Cm3SectionKind.OperationProcedure))
+        {
+            var body = fullRecordText.Substring(sec.ContentStart, sec.ContentLength);
+            foreach (var clause in ClauseSplitRegex.Split(body))
+            {
+                var trimmed = clause.Trim();
+                if (trimmed.Length < 3) continue;
+
+                // 跳过纯标本送检句，防止把标本送检误当独立活检
+                if (trimmed.Contains("标本送检", StringComparison.Ordinal) &&
+                    !trimmed.Contains("活检", StringComparison.Ordinal) &&
+                    !trimmed.Contains("活组织检查", StringComparison.Ordinal))
+                    continue;
+
+                var actionMatches = ActionVerbRegex.Matches(trimmed);
+                if (actionMatches.Count == 0) continue;
+
+                // 原则：独立动作先建独立事实（对分句中的并列子句按逗号/另行拆分）
+                var subClauses = Regex.Split(trimmed, @"(?:[，,]|另行|另于|同时行|再行|并完成|随后行)")
+                    .Select(s => s.Trim())
+                    .Where(s => s.Length >= 2)
+                    .ToArray();
+
+                foreach (var sub in subClauses)
+                {
+                    var actMatch = ActionVerbRegex.Match(sub);
+                    if (!actMatch.Success) continue;
+
+                    var status = InferExecutionStatus(trimmed, sub);
+                    var temporal = InferTemporalScope(trimmed, status);
+                    var actionRaw = actMatch.Groups["action"].Value;
+                    var target = ExtractTarget(sub);
+                    var approach = ExtractApproach(sub);
+                    var extent = ExtractExtent(sub);
+                    var lat = ExtractLaterality(sub);
+
+                    var evDrafts = new List<Cm3EvidenceDraft>
+                    {
+                        new("action", sub, sec.SectionName,
+                            status == Cm3ExecutionStatus.Performed ? Cm3EvidenceRole.DirectExecution : Cm3EvidenceRole.ContextOnly)
+                    };
+                    if (target is not null)
+                        evDrafts.Add(new("target", target, sec.SectionName, Cm3EvidenceRole.DirectAttribute));
+                    if (approach is not null)
+                        evDrafts.Add(new("approach", approach, sec.SectionName, Cm3EvidenceRole.DirectAttribute));
+                    if (extent is not null)
+                        evDrafts.Add(new("extent", extent, sec.SectionName, Cm3EvidenceRole.DirectAttribute));
+
+                    drafts.Add(new Cm3OperationDraft(
+                        DraftId: $"{session.SessionId}-fb-{++draftSeq:D3}",
+                        SessionId: session.SessionId,
+                        Action: new(actionRaw),
+                        Target: target is null ? null : new(target),
+                        AnatomicalSite: target,
+                        Subsite: null,
+                        Laterality: lat,
+                        AnatomicalLayer: null,
+                        Approach: approach,
+                        Extent: extent,
+                        DeviceOrMaterial: Array.Empty<string>(),
+                        ExecutionStatus: status,
+                        Independence: Cm3Independence.Independent,
+                        TemporalScope: temporal,
+                        EvidenceDrafts: evDrafts,
+                        ExtractionConfidence: 0.65,
+                        ReviewFlags: ["DeterministicFallbackExtraction"]));
+                }
+            }
+        }
+
+        // 2. 若正文未抽出任何操作，回退到手术名称栏目提取候选（标注 TitleOnly 提示待复核）
+        if (drafts.Count == 0)
+        {
+            foreach (var sec in sections.Where(s => s.Kind == Cm3SectionKind.OperationTitle))
+            {
+                var titleBody = fullRecordText.Substring(sec.ContentStart, sec.ContentLength);
+                foreach (var piece in TitleItemSplitRegex.Split(titleBody))
+                {
+                    var item = piece.Trim();
+                    if (item.Length < 3) continue;
+                    var actMatch = ActionVerbRegex.Match(item);
+                    if (!actMatch.Success) continue;
+
+                    var target = ExtractTarget(item);
+                    var approach = ExtractApproach(item);
+                    var extent = ExtractExtent(item);
+                    var evDrafts = new List<Cm3EvidenceDraft>
+                    {
+                        new("action", item, sec.SectionName, Cm3EvidenceRole.ContextOnly),
+                        new("title", item, sec.SectionName, Cm3EvidenceRole.ContextOnly)
+                    };
+
+                    drafts.Add(new Cm3OperationDraft(
+                        DraftId: $"{session.SessionId}-fb-{++draftSeq:D3}",
+                        SessionId: session.SessionId,
+                        Action: new(actMatch.Groups["action"].Value),
+                        Target: target is null ? null : new(target),
+                        AnatomicalSite: target,
+                        Subsite: null,
+                        Laterality: ExtractLaterality(item),
+                        AnatomicalLayer: null,
+                        Approach: approach,
+                        Extent: extent,
+                        DeviceOrMaterial: Array.Empty<string>(),
+                        ExecutionStatus: Cm3ExecutionStatus.Performed,
+                        Independence: Cm3Independence.Uncertain,
+                        TemporalScope: Cm3TemporalScope.CurrentProcedure,
+                        EvidenceDrafts: evDrafts,
+                        ExtractionConfidence: 0.50,
+                        ReviewFlags: ["DeterministicFallbackExtraction", "TitleOnlyNoBoundBodyEvidence"],
+                        SourceTitleText: item));
+                }
+            }
+        }
+
+        return drafts;
+    }
+
+    private static Cm3ExecutionStatus InferExecutionStatus(string fullClause, string subClause)
+    {
+        if (NegatedOrCancelledRegex.IsMatch(subClause)) return Cm3ExecutionStatus.NotPerformed;
+        if (HistoricalRegex.IsMatch(subClause)) return Cm3ExecutionStatus.Historical;
+        if (PlannedRegex.IsMatch(subClause) && !ChangedToRegex.IsMatch(subClause)) return Cm3ExecutionStatus.Planned;
+        if (AbortedRegex.IsMatch(subClause)) return Cm3ExecutionStatus.AbortedAfterPartial;
+        if (NegatedOrCancelledRegex.IsMatch(fullClause) && PlannedRegex.IsMatch(subClause)) return Cm3ExecutionStatus.NotPerformed;
+        return Cm3ExecutionStatus.Performed;
+    }
+
+    private static Cm3TemporalScope InferTemporalScope(string clause, Cm3ExecutionStatus status) => status switch
+    {
+        Cm3ExecutionStatus.Historical => Cm3TemporalScope.HistoricalProcedure,
+        Cm3ExecutionStatus.Planned => Cm3TemporalScope.PreoperativePlan,
+        _ => HistoricalRegex.IsMatch(clause) ? Cm3TemporalScope.HistoricalProcedure : Cm3TemporalScope.CurrentProcedure
+    };
+
+    private static string? ExtractTarget(string text)
+    {
+        var m = OrganTargetRegex.Match(text);
+        return m.Success ? m.Groups["target"].Value : null;
+    }
+
+    private static string? ExtractApproach(string text)
+    {
+        var m = ApproachRegex.Match(text);
+        return m.Success ? m.Groups["approach"].Value.TrimEnd('下') : null;
+    }
+
+    private static string? ExtractExtent(string text)
+    {
+        var m = ExtentRegex.Match(text);
+        return m.Success ? m.Groups["extent"].Value : null;
+    }
+
+    private static Cm3Laterality ExtractLaterality(string text)
+    {
+        if (text.Contains("双侧", StringComparison.Ordinal) || text.Contains("两侧", StringComparison.Ordinal))
+            return Cm3Laterality.Bilateral;
+        var hasLeft = text.Contains('左');
+        var hasRight = text.Contains('右');
+        if (hasLeft && hasRight) return Cm3Laterality.Bilateral;
+        if (hasLeft) return Cm3Laterality.Left;
+        if (hasRight) return Cm3Laterality.Right;
+        return Cm3Laterality.Unspecified;
+    }
+}
