@@ -34,7 +34,13 @@ public sealed class Cm3SemanticAssistService : ICm3SemanticAssistService
 
         var userPrompt = Cm3PromptTemplates.BuildFactExtractionUserPrompt(sessionText, session.SessionId);
         var resp = await _client.CompleteAsync(
-            new Cm3PrivateModelRequest(Cm3PromptTemplates.FactExtractionSystemPrompt, userPrompt, RequireJsonObject: true, Temperature: 0.0),
+            new Cm3PrivateModelRequest(
+                Cm3PromptTemplates.FactExtractionSystemPrompt,
+                userPrompt,
+                RequireJsonObject: true,
+                Temperature: 0.0,
+                JsonSchemaName: Cm3JsonSchemas.FactExtractionName,
+                JsonSchema: Cm3JsonSchemas.FactExtractionSchema),
             ct).ConfigureAwait(false);
 
         if (!resp.Success)
@@ -64,7 +70,13 @@ public sealed class Cm3SemanticAssistService : ICm3SemanticAssistService
 
         var userPrompt = Cm3PromptTemplates.BuildClosedSetAlignmentUserPrompt(fact, closedSetCandidates);
         var resp = await _client.CompleteAsync(
-            new Cm3PrivateModelRequest(Cm3PromptTemplates.ClosedSetAlignmentSystemPrompt, userPrompt, RequireJsonObject: true, Temperature: 0.0),
+            new Cm3PrivateModelRequest(
+                Cm3PromptTemplates.ClosedSetAlignmentSystemPrompt,
+                userPrompt,
+                RequireJsonObject: true,
+                Temperature: 0.0,
+                JsonSchemaName: Cm3JsonSchemas.ClosedSetAlignmentName,
+                JsonSchema: Cm3JsonSchemas.ClosedSetAlignmentSchema),
             ct).ConfigureAwait(false);
 
         if (!resp.Success)
@@ -91,7 +103,13 @@ public sealed class Cm3SemanticAssistService : ICm3SemanticAssistService
 
         var userPrompt = Cm3PromptTemplates.BuildDifferenceExplanationUserPrompt(fact, matchResult);
         var resp = await _client.CompleteAsync(
-            new Cm3PrivateModelRequest(Cm3PromptTemplates.DifferenceExplanationSystemPrompt, userPrompt, RequireJsonObject: true, Temperature: 0.1),
+            new Cm3PrivateModelRequest(
+                Cm3PromptTemplates.DifferenceExplanationSystemPrompt,
+                userPrompt,
+                RequireJsonObject: true,
+                Temperature: 0.1,
+                JsonSchemaName: Cm3JsonSchemas.DifferenceExplanationName,
+                JsonSchema: Cm3JsonSchemas.DifferenceExplanationSchema),
             ct).ConfigureAwait(false);
 
         if (!resp.Success)

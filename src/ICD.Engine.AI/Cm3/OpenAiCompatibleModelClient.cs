@@ -112,7 +112,20 @@ public sealed class OpenAiCompatibleModelClient : IPrivateModelClient, IDisposab
                     new { role = "user", content = request.UserPrompt }
                 }
             };
-            if (request.RequireJsonObject)
+            if (request.JsonSchema.HasValue && !string.IsNullOrWhiteSpace(request.JsonSchemaName))
+            {
+                payload["response_format"] = new
+                {
+                    type = "json_schema",
+                    json_schema = new
+                    {
+                        name = request.JsonSchemaName,
+                        strict = true,
+                        schema = request.JsonSchema.Value
+                    }
+                };
+            }
+            else if (request.RequireJsonObject)
             {
                 payload["response_format"] = new { type = "json_object" };
             }
@@ -123,49 +136,19 @@ public sealed class OpenAiCompatibleModelClient : IPrivateModelClient, IDisposab
             };
 
             using var httpResp = await _httpClient.SendAsync(httpReq, timeoutCts.Token).ConfigureAwait(false);
-            if (!httpResp.IsSuccessStatusCode)
+            if ((int)httpResp.StatusCode == 400 && request.JsonSchema.HasValue && request.RequireJsonObject)
             {
-                var statusCode = (int)httpResp.StatusCode;
-                return new Cm3PrivateModelResponse(
-                    false, null, Cm3DegradeReason.EndpointUnavailable,
-                    $"HttpStatus_{statusCode}", ElapsedMs: sw.ElapsedMilliseconds);
+                // 兼容不支持 json_schema 的旧版 OpenAI 网关：自动降级为 json_object 重发一次
+                payload["response_format"] = new { type = "json_object" };
+                using var fallbackReq = new HttpRequestMessage(HttpMethod.Post, targetUri)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+                };
+                using var fallbackResp = await _httpClient.SendAsync(fallbackReq, timeoutCts.Token).ConfigureAwait(false);
+                return await ParseHttpResponseAsync(fallbackResp, sw, timeoutCts.Token).ConfigureAwait(false);
             }
 
-            var rawJson = await httpResp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(rawJson);
-            if (!doc.RootElement.TryGetProperty("choices", out var choices) ||
-                choices.ValueKind != JsonValueKind.Array ||
-                choices.GetArrayLength() == 0)
-            {
-                return new Cm3PrivateModelResponse(
-                    false, null, Cm3DegradeReason.InvalidSchema,
-                    "MissingChoices", ElapsedMs: sw.ElapsedMilliseconds);
-            }
-
-            var firstChoice = choices[0];
-            if (!firstChoice.TryGetProperty("message", out var message) ||
-                !message.TryGetProperty("content", out var contentElem) ||
-                contentElem.ValueKind != JsonValueKind.String)
-            {
-                return new Cm3PrivateModelResponse(
-                    false, null, Cm3DegradeReason.InvalidSchema,
-                    "MissingMessageContent", ElapsedMs: sw.ElapsedMilliseconds);
-            }
-
-            var promptTokens = 0;
-            var completionTokens = 0;
-            if (doc.RootElement.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
-            {
-                if (usage.TryGetProperty("prompt_tokens", out var pt) && pt.TryGetInt32(out var pVal)) promptTokens = pVal;
-                if (usage.TryGetProperty("completion_tokens", out var ctElem) && ctElem.TryGetInt32(out var cVal)) completionTokens = cVal;
-            }
-
-            return new Cm3PrivateModelResponse(
-                Success: true,
-                Content: contentElem.GetString(),
-                PromptTokens: promptTokens,
-                CompletionTokens: completionTokens,
-                ElapsedMs: sw.ElapsedMilliseconds);
+            return await ParseHttpResponseAsync(httpResp, sw, timeoutCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -182,6 +165,56 @@ public sealed class OpenAiCompatibleModelClient : IPrivateModelClient, IDisposab
             return new Cm3PrivateModelResponse(
                 false, null, Cm3DegradeReason.InvalidSchema, "EnvelopeJsonMalformed", ElapsedMs: sw.ElapsedMilliseconds);
         }
+    }
+
+    private static async Task<Cm3PrivateModelResponse> ParseHttpResponseAsync(
+        HttpResponseMessage httpResp,
+        Stopwatch sw,
+        CancellationToken ct)
+    {
+        if (!httpResp.IsSuccessStatusCode)
+        {
+            var statusCode = (int)httpResp.StatusCode;
+            return new Cm3PrivateModelResponse(
+                false, null, Cm3DegradeReason.EndpointUnavailable,
+                $"HttpStatus_{statusCode}", ElapsedMs: sw.ElapsedMilliseconds);
+        }
+
+        var rawJson = await httpResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(rawJson);
+        if (!doc.RootElement.TryGetProperty("choices", out var choices) ||
+            choices.ValueKind != JsonValueKind.Array ||
+            choices.GetArrayLength() == 0)
+        {
+            return new Cm3PrivateModelResponse(
+                false, null, Cm3DegradeReason.InvalidSchema,
+                "MissingChoices", ElapsedMs: sw.ElapsedMilliseconds);
+        }
+
+        var firstChoice = choices[0];
+        if (!firstChoice.TryGetProperty("message", out var message) ||
+            !message.TryGetProperty("content", out var contentElem) ||
+            contentElem.ValueKind != JsonValueKind.String)
+        {
+            return new Cm3PrivateModelResponse(
+                false, null, Cm3DegradeReason.InvalidSchema,
+                "MissingMessageContent", ElapsedMs: sw.ElapsedMilliseconds);
+        }
+
+        var promptTokens = 0;
+        var completionTokens = 0;
+        if (doc.RootElement.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+        {
+            if (usage.TryGetProperty("prompt_tokens", out var pt) && pt.TryGetInt32(out var pVal)) promptTokens = pVal;
+            if (usage.TryGetProperty("completion_tokens", out var ctElem) && ctElem.TryGetInt32(out var cVal)) completionTokens = cVal;
+        }
+
+        return new Cm3PrivateModelResponse(
+            Success: true,
+            Content: contentElem.GetString(),
+            PromptTokens: promptTokens,
+            CompletionTokens: completionTokens,
+            ElapsedMs: sw.ElapsedMilliseconds);
     }
 
     internal static bool TryBuildChatCompletionsUri(string? endpoint, out Uri? uri, out string errorCategory)

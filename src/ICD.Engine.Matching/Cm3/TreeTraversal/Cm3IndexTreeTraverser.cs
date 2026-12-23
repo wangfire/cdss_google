@@ -469,9 +469,9 @@ public sealed class Cm3IndexTreeTraverser
         if (a.Length == 0 || b.Length == 0) return false;
         if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
 
-        // 仅允许高辨识度词（>=2 字）包含匹配，防止单字误命中
+        // 单向蕴含：仅允许事实词 b 包含完整的节点要求词 a（a.Length >= 2，如事实"腹腔镜下"满足节点"腹腔镜"）。
+        // 严禁反向 a.Contains(b)，防止泛动词"切除"误命中带陌生对象的复合子节点（如"伴增殖腺切除"/"骨软骨炎切除"）。
         if (a.Length >= 2 && b.Contains(a, StringComparison.OrdinalIgnoreCase)) return true;
-        if (b.Length >= 2 && a.Contains(b, StringComparison.OrdinalIgnoreCase)) return true;
 
         // 单字解剖器官（如 "肝"、"胃"、"肠"、"手"、"肺"、"肾"、"脾"、"脑"、"骨"、"腱"、"踝"）仅允许严格等值匹配
         return a.Length == 1 && b.Length == 1 && string.Equals(a, b, StringComparison.Ordinal);

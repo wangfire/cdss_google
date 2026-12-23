@@ -424,6 +424,50 @@ public sealed class Cm3V2IndexMatcherTests
         result.Candidates.Select(c => c.CodeExpression).Should().BeEquivalentTo(["35.11", "35.12"]);
     }
 
+    [Fact]
+    public async Task ActionVerb_NeverMatchesUnrelatedCompoundChildByReverseSubstring()
+    {
+        // 防回归：动作词"切除"绝不能通过反向子串包含误命中"伴增殖腺切除术"/"骨软骨炎切除"等无关子节点
+        var nodes = new Dictionary<int, Cm3KnowledgeNode>
+        {
+            [1] = MakeNode(1, 2, 0, 0, "切除术", "Excision", "切除术", ""),
+            [2] = MakeNode(2, 3, 1, 1, "―伴增殖腺切除术", "with adenoidectomy", "伴增殖腺切除术", "28.3"),
+            [3] = MakeNode(3, 4, 1, 1, "―骨软骨炎切除", "osteochondritis", "骨软骨炎切除", "80.80"),
+            [4] = MakeNode(4, 5, 0, 0, "胆囊切除术（全部）", "Cholecystectomy", "胆囊切除术（全部）", "51.22"),
+            [5] = MakeNode(5, 6, 4, 1, "―部分", "partial", "部分", "51.21"),
+            [6] = MakeNode(6, 7, 5, 2, "――腹腔镜的", "laparoscopic", "腹腔镜的", "51.24")
+        };
+
+        var snapshot = BuildSyntheticSnapshot(nodes);
+        var matcher = new Cm3IndexMatcher();
+        var fact = new Cm3OperationFact(
+            FactId: "f-no-rev",
+            SessionId: "s-1",
+            Action: new("切除术", "Excision"),
+            Target: new("胆囊", "Gallbladder"),
+            AnatomicalSite: "胆囊",
+            Subsite: null,
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: "腹腔镜",
+            Extent: "部分",
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["e1"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>());
+
+        var res = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            fact, [VerifiedEvidence("e1", "f-no-rev", "action", "腹腔镜下胆囊部分切除术")], snapshot));
+
+        res.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        res.Candidates.Should().ContainSingle(c => c.CodeExpression == "51.24");
+        res.Candidates.Select(c => c.CodeExpression).Should().NotContain(["28.3", "80.80"]);
+    }
+
     private static Cm3OperationEvidence VerifiedEvidence(string id, string factId, string field, string quote) =>
         new(id, factId, "s-1", field, quote, 0, quote.Length, "Utf16CodeUnit", "手术经过",
             Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution);

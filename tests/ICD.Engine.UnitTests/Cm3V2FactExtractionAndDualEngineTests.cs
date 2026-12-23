@@ -349,6 +349,45 @@ public sealed class Cm3V2FactExtractionAndDualEngineTests
         slice.Should().StartWith("腹腔镜下").And.EndWith("（完成）");
     }
 
+    [Fact]
+    public void StrictJsonSchemas_AreValidAndConstrainEnums()
+    {
+        Cm3JsonSchemas.FactExtractionSchema.GetProperty("type").GetString().Should().Be("object");
+        Cm3JsonSchemas.ClosedSetAlignmentSchema.GetProperty("required").EnumerateArray()
+            .Select(e => e.GetString()).Should().Contain(["alignedNodeIds", "alignedTerms", "rationale"]);
+        Cm3JsonSchemas.DifferenceExplanationSchema.GetProperty("required").EnumerateArray()
+            .Select(e => e.GetString()).Should().Contain("explanation");
+    }
+
+    [Fact]
+    public void M1a_ValidateLabelsAndLayeredEvaluator_WorkOnPhase1SyntheticFixtures()
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(ResolveWorkbookPath())!, ".."));
+        var fixtures = Path.Combine(repoRoot, "tests", "fixtures", "cm3-phase1");
+        var recPath = Path.Combine(fixtures, "records.json");
+        var lblPath = Path.Combine(fixtures, "labels.json");
+        var predPath = Path.Combine(fixtures, "predictions.json");
+
+        using var valOut = new StringWriter();
+        using var valErr = new StringWriter();
+        var valCode = ICD.Engine.ImportCli.Cm3.Cm3ValidateLabelsCommand.Run(
+            ["--cm3-validate-labels", "--records", recPath, "--labels", lblPath], valOut, valErr);
+        valCode.Should().Be(0);
+        valOut.ToString().Should().Contain("\"valid\": true");
+
+        using var evalOut = new StringWriter();
+        using var evalErr = new StringWriter();
+        var evalCode = ICD.Engine.ImportCli.Cm3.Cm3EvalV2Command.Run(
+            ["--cm3-eval-v2", "--records", recPath, "--labels", lblPath, "--predictions", predPath, "--split", "dev"],
+            evalOut, evalErr);
+        evalCode.Should().Be(0);
+        var json = evalOut.ToString();
+        json.Should().Contain("\"extractionF1\"");
+        json.Should().Contain("\"definiteAccuracy\"");
+        json.Should().Contain("\"searchIncompleteRate\"");
+        json.Should().Contain("\"aiDegradedRate\"");
+    }
+
     private static Cm3OperationDraft MakeSingleQuoteDraft(
         string draftId, string sessionId, string action, string quote, string? anchorBefore) =>
         new(

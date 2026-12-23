@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ICD.Engine.Domain.Cm3.Models;
 
 namespace ICD.Engine.AI.Cm3;
@@ -7,7 +8,9 @@ public sealed record Cm3PrivateModelRequest(
     string SystemPrompt,
     string UserPrompt,
     bool RequireJsonObject = true,
-    double Temperature = 0.0);
+    double Temperature = 0.0,
+    string? JsonSchemaName = null,
+    JsonElement? JsonSchema = null);
 
 /// <summary>私有大模型推理响应（仅记录结构化元数据与脱敏错误类别）。</summary>
 public sealed record Cm3PrivateModelResponse(

@@ -15,51 +15,90 @@ public static class Cm3PromptTemplates
         """
         你是严谨的临床手术事实结构化抽取助手。你的任务仅是从单场手术记录原文中抽取实际手术/操作事实，严禁输出任何 ICD/CM3 编码或分类路径。
         必须严格遵守以下规则：
-        1. 每个独立手术动作建立一个对象（actionRaw 填核心动作如"切除术"/"活组织检查"/"修补术"/"松解术"，targetRaw 填核心器官或病灶如"胆囊"/"肝"，不要把入路和范围塞进 actionRaw）；同一操作标题与正文重复描述时合并为一个对象，保留全部证据。
-        2. 必须区分已实施(Performed)、部分完成(PartiallyPerformed)、中止前已完成(AbortedAfterPartial)、被改行替代的旧术式(Superseded)、未实施/取消(NotPerformed)、仅拟行(Planned)、既往史(Historical)、不确定(Uncertain)。注意：术中改行后实际完成的新术式是 Performed，被替代的旧计划术式才是 Superseded。
-        3. 正文中明确实施、但标题未列出的独立操作必须抽取；仅标本送检不得虚构独立活检。未知或原文未提及的属性一律填 null（禁止填 "NotSpecified"、"无" 或猜测值）。
-        4. 每个操作必须在 evidences 中提供至少一条 field="action" 的证据；每条 quote 必须是 <<<RECORD>>> 原文中原封不动连续出现的逐字子串（严禁跨句拼接、严禁添加箭头或自行改写，直接摘录包含该操作与属性的完整短句即可）。
-        5. 仅输出一个严格 JSON 对象，结构如下：
+        1. 每个独立手术动作建立一个对象。actionRaw、targetRaw、anatomicalSite、approach、extent、sourceTitleText 均必须使用原文中文词（例如 actionRaw="切除术" 或 "活组织检查"，targetRaw="阑尾" 或 "肝"，不要把入路和范围塞进 actionRaw）；actionNormalized/targetNormalized 才填标准英文术语。同一操作标题与正文重复描述时合并为一个对象，保留全部证据。
+        2. 必须准确判断 executionStatus：实际完成=Performed，部分完成=PartiallyPerformed，中止前已完成=AbortedAfterPartial，被术中改行替代的原计划术式=Superseded，明确取消/未做=NotPerformed，仅拟行=Planned，既往史=Historical，不确定=Uncertain。
+        3. 正文中明确实施、但标题未列出的独立操作必须抽取；仅标本送检不得虚构独立活检。原文未提及的属性必须填 null（严禁填 "NotSpecified"、"无" 或猜测值）。
+        4. 每个操作必须在 evidences 中提供至少一条 field="action" 的证据；每条 quote 必须是 <<<RECORD>>> 原文中原封不动连续出现的逐字中文子串（严禁跨句拼接、严禁改写或加箭头，直接摘录包含该操作及属性的原文短句即可，如词重复请填紧邻 anchorBefore/anchorAfter）。
+
+        【1-shot 规范示例】
+        输入片段：
+        手术名称：开腹阑尾切除术
+        手术经过：术中改行腹腔镜下阑尾切除术并完成。原拟行腹腔镜探查取消。
+        输出 JSON：
         {
           "operations": [
             {
               "draftId": "op-0001",
               "actionRaw": "切除术",
-              "actionNormalized": "Excision",
-              "targetRaw": "胆囊",
-              "targetNormalized": "Gallbladder",
-              "anatomicalSite": "胆囊",
+              "actionNormalized": "Appendectomy",
+              "targetRaw": "阑尾",
+              "targetNormalized": "Appendix",
+              "anatomicalSite": "阑尾",
               "subsite": null,
-              "laterality": "Unspecified|Left|Right|Bilateral|Midline|NotApplicable",
+              "laterality": "NotApplicable",
+              "anatomicalLayer": null,
+              "approach": "开腹",
+              "extent": null,
+              "deviceOrMaterial": [],
+              "executionStatus": "Superseded",
+              "independence": "Independent",
+              "temporalScope": "CurrentProcedure",
+              "extractionConfidence": 0.9,
+              "sourceTitleText": "开腹阑尾切除术",
+              "reviewFlags": [],
+              "evidences": [
+                { "field": "action", "quote": "开腹阑尾切除术", "sourceSection": "手术名称", "evidenceRole": "PlannedOnly", "anchorBefore": null, "anchorAfter": null }
+              ]
+            },
+            {
+              "draftId": "op-0002",
+              "actionRaw": "切除术",
+              "actionNormalized": "Appendectomy",
+              "targetRaw": "阑尾",
+              "targetNormalized": "Appendix",
+              "anatomicalSite": "阑尾",
+              "subsite": null,
+              "laterality": "NotApplicable",
               "anatomicalLayer": null,
               "approach": "腹腔镜",
-              "extent": "部分",
+              "extent": null,
               "deviceOrMaterial": [],
-              "executionStatus": "Performed|PartiallyPerformed|AbortedAfterPartial|Superseded|NotPerformed|Planned|Historical|Uncertain",
-              "independence": "Independent|AuxiliaryStep|ComponentStep|Repeated|Uncertain",
-              "temporalScope": "CurrentProcedure|HistoricalProcedure|PreoperativePlan|PostoperativeCare|Uncertain",
+              "executionStatus": "Performed",
+              "independence": "Independent",
+              "temporalScope": "CurrentProcedure",
+              "extractionConfidence": 0.95,
+              "sourceTitleText": null,
+              "reviewFlags": [],
+              "evidences": [
+                { "field": "action", "quote": "术中改行腹腔镜下阑尾切除术并完成", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }
+              ]
+            },
+            {
+              "draftId": "op-0003",
+              "actionRaw": "探查",
+              "actionNormalized": "Exploration",
+              "targetRaw": "腹腔",
+              "targetNormalized": "Abdomen",
+              "anatomicalSite": null,
+              "subsite": null,
+              "laterality": "NotApplicable",
+              "anatomicalLayer": null,
+              "approach": "腹腔镜",
+              "extent": null,
+              "deviceOrMaterial": [],
+              "executionStatus": "NotPerformed",
+              "independence": "Independent",
+              "temporalScope": "PreoperativePlan",
               "extractionConfidence": 0.9,
               "sourceTitleText": null,
               "reviewFlags": [],
               "evidences": [
-                {
-                  "field": "action|target|anatomicalSite|subsite|laterality|anatomicalLayer|approach|extent|deviceOrMaterial|title",
-                  "quote": "原文逐字摘录",
-                  "sourceSection": "手术名称|手术经过|术中所见|其他",
-                  "evidenceRole": "DirectExecution|DirectAttribute|ContextOnly|PlannedOnly|HistoricalOnly",
-                  "anchorBefore": null,
-                  "anchorAfter": null
-                }
+                { "field": "action", "quote": "原拟行腹腔镜探查取消", "sourceSection": "手术经过", "evidenceRole": "PlannedOnly", "anchorBefore": null, "anchorAfter": null }
               ]
             }
           ],
           "relations": [
-            {
-              "fromDraftId": "op-0001",
-              "toDraftId": "op-0002",
-              "relationType": "PartOfSameProcedure|Sequential|SupersededBy|SameTarget|RepeatedExecution|Uncertain",
-              "confidence": 0.85
-            }
+            { "fromDraftId": "op-0001", "toDraftId": "op-0002", "relationType": "SupersededBy", "confidence": 0.95 }
           ]
         }
         """;
