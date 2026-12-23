@@ -38,19 +38,22 @@ public sealed class Cm3Controller : ControllerBase
     private readonly ICm3TerminologyAliasStore _terminologyStore;
     private readonly Cm3Options _options;
     private readonly ILogger<Cm3Controller> _logger;
+    private readonly ICm3KnowledgeStore? _knowledgeStore;
 
     public Cm3Controller(
         ApiCm3KnowledgeSnapshotProvider snapshotProvider,
         Cm3DualEngineOrchestrator orchestrator,
         ICm3TerminologyAliasStore terminologyStore,
         IOptions<Cm3Options> options,
-        ILogger<Cm3Controller> logger)
+        ILogger<Cm3Controller> logger,
+        ICm3KnowledgeStore? knowledgeStore = null)
     {
         _snapshotProvider = snapshotProvider ?? throw new ArgumentNullException(nameof(snapshotProvider));
         _orchestrator = orchestrator ?? throw new ArgumentNullException(nameof(orchestrator));
         _terminologyStore = terminologyStore ?? throw new ArgumentNullException(nameof(terminologyStore));
         _options = options?.Value ?? new Cm3Options();
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _knowledgeStore = knowledgeStore;
     }
 
     [HttpGet("status")]
@@ -78,7 +81,9 @@ public sealed class Cm3Controller : ControllerBase
                 AiModel: _options.Ai.Model,
                 AllowExternalEndpoint: _options.Ai.AllowExternalEndpoint,
                 OllamaReachable: ollamaReachable,
-                OllamaProbeMessage: ollamaMsg));
+                OllamaProbeMessage: ollamaMsg,
+                SnapshotSource: _snapshotProvider.SnapshotSource,
+                PersistenceConfigured: _snapshotProvider.PersistenceConfigured));
         }
 
         var snapshot = _snapshotProvider.GetActiveSnapshot();
@@ -102,7 +107,78 @@ public sealed class Cm3Controller : ControllerBase
             AiModel: _options.Ai.Model,
             AllowExternalEndpoint: _options.Ai.AllowExternalEndpoint,
             OllamaReachable: ollamaReachable,
-            OllamaProbeMessage: ollamaMsg));
+            OllamaProbeMessage: ollamaMsg,
+            SnapshotSource: _snapshotProvider.SnapshotSource,
+            PersistenceConfigured: _snapshotProvider.PersistenceConfigured));
+    }
+
+    [HttpGet("versions")]
+    public async Task<ActionResult<Cm3VersionsResponse>> ListVersions(CancellationToken ct)
+    {
+        var activeVerId = _snapshotProvider.IsAvailable
+            ? _snapshotProvider.GetActiveSnapshot().Version.VersionId
+            : null;
+
+        if (_knowledgeStore is null)
+        {
+            return Ok(new Cm3VersionsResponse(
+                PersistenceConfigured: false,
+                SnapshotSource: _snapshotProvider.SnapshotSource,
+                ActiveVersionId: activeVerId,
+                Versions: Array.Empty<Cm3VersionInfo>()));
+        }
+
+        var versions = await _knowledgeStore.ListVersionsAsync(ct);
+        return Ok(new Cm3VersionsResponse(
+            PersistenceConfigured: true,
+            SnapshotSource: _snapshotProvider.SnapshotSource,
+            ActiveVersionId: activeVerId,
+            Versions: versions));
+    }
+
+    [HttpPost("snapshot/reload")]
+    public async Task<ActionResult<Cm3SnapshotSwitchResponse>> ReloadSnapshot(CancellationToken ct)
+    {
+        if (!_snapshotProvider.PersistenceConfigured)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, BuildSwitchResponse(false, "未配置 CM3 数据库持久化存储。"));
+
+        var (switched, msg) = await _snapshotProvider.ReloadActiveFromStoreAsync(ct);
+        _logger.LogInformation("CM3 snapshot reload: switched={Switched}, source={Source}", switched, _snapshotProvider.SnapshotSource);
+        return switched
+            ? Ok(BuildSwitchResponse(true, msg))
+            : StatusCode(StatusCodes.Status409Conflict, BuildSwitchResponse(false, msg));
+    }
+
+    [HttpPost("versions/{versionId:long}/activate")]
+    public async Task<ActionResult<Cm3SnapshotSwitchResponse>> ActivateVersion(long versionId, CancellationToken ct)
+    {
+        var (switched, statusCode, msg) = await _snapshotProvider.SwitchToVersionAsync(versionId, isRollback: false, ct);
+        _logger.LogInformation("CM3 version activate: targetId={VersionId}, switched={Switched}, statusCode={StatusCode}", versionId, switched, statusCode);
+        return StatusCode(statusCode, BuildSwitchResponse(switched, msg));
+    }
+
+    [HttpPost("versions/{versionId:long}/rollback")]
+    public async Task<ActionResult<Cm3SnapshotSwitchResponse>> RollbackVersion(long versionId, CancellationToken ct)
+    {
+        var (switched, statusCode, msg) = await _snapshotProvider.SwitchToVersionAsync(versionId, isRollback: true, ct);
+        _logger.LogInformation("CM3 version rollback: targetId={VersionId}, switched={Switched}, statusCode={StatusCode}", versionId, switched, statusCode);
+        return StatusCode(statusCode, BuildSwitchResponse(switched, msg));
+    }
+
+    private Cm3SnapshotSwitchResponse BuildSwitchResponse(bool switched, string message)
+    {
+        if (!_snapshotProvider.IsAvailable)
+            return new Cm3SnapshotSwitchResponse(switched, message, _snapshotProvider.SnapshotSource, null, null, 0, 0);
+
+        var snap = _snapshotProvider.GetActiveSnapshot();
+        return new Cm3SnapshotSwitchResponse(
+            Switched: switched,
+            Message: message,
+            SnapshotSource: _snapshotProvider.SnapshotSource,
+            ActiveVersionId: snap.Version.VersionId,
+            ActiveSha256: snap.Version.Sha256,
+            NodeCount: snap.NodesById.Count,
+            DirectiveCount: _snapshotProvider.NormalizedDirectiveCount);
     }
 
     [HttpPost("match")]

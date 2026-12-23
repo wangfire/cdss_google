@@ -9,6 +9,7 @@ using ICD.Engine.Application.Interfaces;
 using ICD.Engine.Application.Options;
 using ICD.Engine.Application.Services;
 using ICD.Engine.Infrastructure;
+using ICD.Engine.Infrastructure.Cm3.Persistence;
 using ICD.Engine.Infrastructure.Cm3.Terminology;
 using ICD.Engine.Matching;
 using ICD.Engine.Matching.Cm3;
@@ -49,12 +50,20 @@ builder.Services.AddSingleton<IStrategyRouter, StrategyRouter>();
 builder.Services.AddSingleton<IExternalSemanticAssistClient, NullExternalSemanticAssistClient>();
 builder.Services.AddScoped<IICDMatchingOrchestrator, ICDMatchingOrchestrator>();
 
-// CM3 手术事实抽取与索引推理双引擎独立 DI 装配（与诊断引擎物理隔离，只读文件快照）
+// CM3 手术事实抽取与索引推理双引擎独立 DI 装配（与诊断引擎物理隔离；有库优先数据库激活快照，无库优雅回退文件快照）
+var cm3DbConn = builder.Configuration.GetConnectionString("IcdEngineDb")
+    ?? Environment.GetEnvironmentVariable("ICD_ENGINE_DB_CONNECTION");
+if (!string.IsNullOrWhiteSpace(cm3DbConn))
+{
+    builder.Services.AddSingleton<ICm3KnowledgeStore>(_ => new Cm3IndexImportService(cm3DbConn));
+}
+
 builder.Services.AddSingleton(sp =>
 {
     var cm3Opts = sp.GetRequiredService<IOptions<Cm3Options>>().Value;
     var env = sp.GetRequiredService<IWebHostEnvironment>();
-    return new ApiCm3KnowledgeSnapshotProvider(cm3Opts.WorkbookPath, env.ContentRootPath);
+    var store = sp.GetService<ICm3KnowledgeStore>();
+    return new ApiCm3KnowledgeSnapshotProvider(cm3Opts.WorkbookPath, env.ContentRootPath, store);
 });
 builder.Services.AddSingleton<ICm3KnowledgeSnapshotProvider>(sp => sp.GetRequiredService<ApiCm3KnowledgeSnapshotProvider>());
 builder.Services.AddSingleton<ICm3TerminologyAliasStore>(_ => Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
@@ -109,13 +118,18 @@ if (snapOpts.WarmupOnStartup)
     }
 }
 
-// 预热 CM3 文件级只读知识快照（失败不影响原 ICD-10 诊断服务启动）
+// 预热 CM3 知识快照（优先加载 SQL Server 已激活 CM3_INDEX 版本，无库或未激活时优雅保留文件快照；绝不阻塞原 ICD-10 诊断启动）
 var cm3SnapProvider = app.Services.GetRequiredService<ApiCm3KnowledgeSnapshotProvider>();
+if (cm3SnapProvider.PersistenceConfigured)
+{
+    var (switched, msg) = await cm3SnapProvider.InitializeFromStoreAsync(CancellationToken.None);
+    Log.Information("CM3 database snapshot warmup: switched={Switched}, message={Message}", switched, msg);
+}
 if (cm3SnapProvider.IsAvailable)
 {
     var cm3Snap = cm3SnapProvider.GetActiveSnapshot();
-    Log.Information("CM3 knowledge snapshot loaded: version={VersionId}, nodes={NodeCount}, roots={RootCount}",
-        cm3Snap.Version.VersionId, cm3Snap.NodesById.Count, cm3Snap.RootIds.Length);
+    Log.Information("CM3 knowledge snapshot active: source={Source}, version={VersionId}, nodes={NodeCount}, roots={RootCount}",
+        cm3SnapProvider.SnapshotSource, cm3Snap.Version.VersionId, cm3Snap.NodesById.Count, cm3Snap.RootIds.Length);
 }
 else
 {

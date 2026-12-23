@@ -156,6 +156,110 @@ public sealed class Cm3V2ApiControllerTests
         notFound.Result.Should().BeOfType<NotFoundObjectResult>();
     }
 
+    [Fact]
+    public async Task SnapshotHotSwitch_SupportsActivateRollback_AndRejectsCrossTypeOrCorruptSafely()
+    {
+        var realSnap = SharedProvider.Value.GetActiveSnapshot();
+        var v1Snap = new ICD.Engine.Domain.Cm3.Models.Cm3KnowledgeSnapshot(
+            realSnap.Version with { VersionId = "CM3_INDEX:db:101:v1" },
+            realSnap.NodesById, realSnap.RootIds, realSnap.ChildrenByParentId,
+            realSnap.AncestorPathsByNode, realSnap.Terms, realSnap.AmbiguousPathNodeIds);
+        var v2Snap = new ICD.Engine.Domain.Cm3.Models.Cm3KnowledgeSnapshot(
+            realSnap.Version with { VersionId = "CM3_INDEX:db:102:v2" },
+            realSnap.NodesById, realSnap.RootIds, realSnap.ChildrenByParentId,
+            realSnap.AncestorPathsByNode, realSnap.Terms, realSnap.AmbiguousPathNodeIds);
+
+        var store = new StubHotSwitchStore(v1Snap, v2Snap);
+        var provider = new ApiCm3KnowledgeSnapshotProvider(v1Snap, store);
+        var cm3Options = new Cm3Options { Ai = new Cm3AiOptions { Enabled = false } };
+        var aliasStore = Cm3TerminologyAliasStore.CreateFromEmbeddedV1();
+        var matcher = new Cm3IndexMatcher(Options.Create(cm3Options), aliasStore);
+        var extractor = new Cm3OperationFactExtractor(new NullCm3SemanticAssistService(), new Cm3EvidenceGrounder(), cm3Options);
+        var orchestrator = new Cm3DualEngineOrchestrator(provider, extractor, matcher, new NullCm3SemanticAssistService());
+
+        var controller = new Cm3Controller(provider, orchestrator, aliasStore, Options.Create(cm3Options), new CapturingLogger<Cm3Controller>(), store)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+
+        // 1. 列出版本
+        var listAct = await controller.ListVersions(CancellationToken.None);
+        var listObj = listAct.Result.Should().BeOfType<OkObjectResult>().Subject.Value.Should().BeOfType<Cm3VersionsResponse>().Subject;
+        listObj.PersistenceConfigured.Should().BeTrue();
+        listObj.Versions.Should().HaveCount(2);
+
+        // 2. 传入跨类型诊断版本 ID -> 400 BadRequest 且保留 v1 旧快照
+        var crossTypeAct = await controller.ActivateVersion(12, CancellationToken.None);
+        var crossTypeRes = crossTypeAct.Result.Should().BeOfType<ObjectResult>().Subject;
+        crossTypeRes.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        provider.GetActiveSnapshot().Version.VersionId.Should().Be("CM3_INDEX:db:101:v1");
+
+        // 3. 不存在版本 ID -> 404 NotFound 且保留 v1 旧快照
+        var notFoundAct = await controller.ActivateVersion(999, CancellationToken.None);
+        notFoundAct.Result.Should().BeOfType<ObjectResult>().Subject.StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        provider.GetActiveSnapshot().Version.VersionId.Should().Be("CM3_INDEX:db:101:v1");
+
+        // 4. 正常热切换到 v2
+        var actV2 = await controller.ActivateVersion(102, CancellationToken.None);
+        var v2Res = actV2.Result.Should().BeOfType<ObjectResult>().Subject;
+        v2Res.StatusCode.Should().Be(StatusCodes.Status200OK);
+        var v2Body = v2Res.Value.Should().BeOfType<Cm3SnapshotSwitchResponse>().Subject;
+        v2Body.Switched.Should().BeTrue();
+        v2Body.ActiveVersionId.Should().Be("CM3_INDEX:db:102:v2");
+        v2Body.DirectiveCount.Should().Be(1828);
+
+        // 5. 一键回退到 v1
+        var rbV1 = await controller.RollbackVersion(101, CancellationToken.None);
+        var rbRes = rbV1.Result.Should().BeOfType<ObjectResult>().Subject;
+        rbRes.StatusCode.Should().Be(StatusCodes.Status200OK);
+        provider.GetActiveSnapshot().Version.VersionId.Should().Be("CM3_INDEX:db:101:v1");
+    }
+
+    private sealed class StubHotSwitchStore(
+        ICD.Engine.Domain.Cm3.Models.Cm3KnowledgeSnapshot v1,
+        ICD.Engine.Domain.Cm3.Models.Cm3KnowledgeSnapshot v2) : ICm3KnowledgeStore
+    {
+        private long _activeId = 101;
+
+        public Task<Cm3ImportSummary> ImportWorkbookAsync(string workbookPath, string versionCode, string importedBy, CancellationToken ct = default)
+            => throw new NotSupportedException();
+
+        public Task<Cm3VersionInfo> ActivateVersionAsync(long datasetVersionId, CancellationToken ct = default)
+        {
+            _activeId = datasetVersionId;
+            return Task.FromResult(MakeInfo(datasetVersionId));
+        }
+
+        public Task<Cm3VersionInfo> RollbackToVersionAsync(long targetVersionId, CancellationToken ct = default)
+        {
+            _activeId = targetVersionId;
+            return Task.FromResult(MakeInfo(targetVersionId));
+        }
+
+        public Task<IReadOnlyList<Cm3VersionInfo>> ListVersionsAsync(CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<Cm3VersionInfo>>([MakeInfo(101), MakeInfo(102)]);
+
+        public Task<ICD.Engine.Domain.Cm3.Models.Cm3KnowledgeSnapshot?> LoadSnapshotByVersionIdAsync(long datasetVersionId, CancellationToken ct = default)
+        {
+            if (datasetVersionId == 12)
+                throw new ArgumentException("DatasetVersionId=12 belongs to 'COMMON_INDEX', expected 'CM3_INDEX'.");
+            return Task.FromResult<ICD.Engine.Domain.Cm3.Models.Cm3KnowledgeSnapshot?>(datasetVersionId switch
+            {
+                101 => v1,
+                102 => v2,
+                _ => null
+            });
+        }
+
+        public Task<ICD.Engine.Domain.Cm3.Models.Cm3KnowledgeSnapshot?> LoadActiveSnapshotAsync(CancellationToken ct = default)
+            => LoadSnapshotByVersionIdAsync(_activeId, ct);
+
+        private Cm3VersionInfo MakeInfo(long id) => new(
+            id, "CM3_INDEX", id == 101 ? "CM3-v1" : "CM3-v2", "CM3.xlsx", "索引中英对照",
+            v1.Version.Sha256, v1.NodesById.Count, id == _activeId ? "Active" : "Archived",
+            id == _activeId, "test", DateTime.UtcNow, id == _activeId ? DateTime.UtcNow : null);
+    }
+
     private sealed class CapturingLogger<T> : ILogger<T>
     {
         public List<string> Messages { get; } = new();

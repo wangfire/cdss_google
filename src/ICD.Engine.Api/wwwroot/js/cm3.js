@@ -179,9 +179,10 @@
       state.statusInfo = data;
 
       if (data.snapshotAvailable) {
+        const srcTag = data.snapshotSource === 'Database' ? 'DB' : 'File';
         snapBadge.className = 'status-pill status-ok';
-        snapBadge.innerHTML = `<span class="dot"></span><span>CM3 快照就绪 · ${data.nodeCount.toLocaleString()} 节点 / ${data.directiveCount.toLocaleString()} 指引</span>`;
-        snapBadge.title = `版本: ${data.versionId}\n工作簿: ${data.fileName} (${data.sheetName})\nSHA-256: ${data.sha256}`;
+        snapBadge.innerHTML = `<span class="dot"></span><span>CM3 快照就绪 (${srcTag}) · ${data.nodeCount.toLocaleString()} 节点 / ${data.directiveCount.toLocaleString()} 指引</span>`;
+        snapBadge.title = `来源: ${data.snapshotSource}\n版本: ${data.versionId}\n工作簿: ${data.fileName} (${data.sheetName})\nSHA-256: ${data.sha256}`;
       } else {
         snapBadge.className = 'status-pill status-err';
         snapBadge.innerHTML = `<span class="dot"></span><span>CM3 快照未就绪</span>`;

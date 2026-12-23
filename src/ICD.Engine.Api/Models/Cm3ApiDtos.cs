@@ -1,3 +1,4 @@
+using ICD.Engine.Application.Cm3.Contracts;
 using ICD.Engine.Application.Cm3.Matching;
 
 namespace ICD.Engine.Api.Models;
@@ -36,7 +37,26 @@ public sealed record Cm3StatusResponse(
     string AiModel,
     bool AllowExternalEndpoint,
     bool? OllamaReachable,
-    string? OllamaProbeMessage);
+    string? OllamaProbeMessage,
+    string SnapshotSource = "File",
+    bool PersistenceConfigured = false);
+
+/// <summary>CM3 持久化版本列表响应。</summary>
+public sealed record Cm3VersionsResponse(
+    bool PersistenceConfigured,
+    string SnapshotSource,
+    string? ActiveVersionId,
+    IReadOnlyList<Cm3VersionInfo> Versions);
+
+/// <summary>CM3 快照热切换 / 回退 / 重载结果响应。</summary>
+public sealed record Cm3SnapshotSwitchResponse(
+    bool Switched,
+    string Message,
+    string SnapshotSource,
+    string? ActiveVersionId,
+    string? ActiveSha256,
+    int NodeCount,
+    int DirectiveCount);
 
 /// <summary>CM3 索引树关键词搜索条目。</summary>
 public sealed record Cm3IndexSearchItem(
