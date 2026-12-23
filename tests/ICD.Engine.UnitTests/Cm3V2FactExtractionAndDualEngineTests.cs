@@ -388,6 +388,134 @@ public sealed class Cm3V2FactExtractionAndDualEngineTests
         json.Should().Contain("\"aiDegradedRate\"");
     }
 
+    [Fact]
+    public void Grounder_ResolvesSameSentenceAttributesAndPriorApproachWithinSession_WithoutCrossSessionLeak()
+    {
+        const string record =
+            "第一次手术记录\n手术经过：遂中转开腹，改行开腹胆囊部分切除术。\n探查肝脏右叶表面见结节，另行肝楔形活检术，标本送检。\n\n" +
+            "第二次手术记录\n手术经过：行简单缝合术。";
+
+        var sessions = Cm3SessionSegmenter.Segment(record);
+        sessions.Should().HaveCount(2);
+
+        var grounder = new Cm3EvidenceGrounder();
+        var draftInS1 = new Cm3OperationDraft(
+            DraftId: "op-biopsy",
+            SessionId: sessions[0].SessionId,
+            Action: new("活检术", "Biopsy"),
+            Target: new("肝脏", "Liver"),
+            AnatomicalSite: "肝脏右叶",
+            Subsite: null,
+            Laterality: Cm3Laterality.Right,
+            AnatomicalLayer: null,
+            Approach: "开腹",
+            Extent: "楔形",
+            DeviceOrMaterial: ["不存在的虚构器械"],
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceDrafts: [new("action", "另行肝楔形活检术", "手术经过", Cm3EvidenceRole.DirectExecution)],
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>());
+
+        var draftInS2 = new Cm3OperationDraft(
+            DraftId: "op-s2",
+            SessionId: sessions[1].SessionId,
+            Action: new("缝合术", "Suture"),
+            Target: null,
+            AnatomicalSite: null,
+            Subsite: null,
+            Laterality: Cm3Laterality.Unspecified,
+            AnatomicalLayer: null,
+            Approach: "开腹", // 仅出现在场次1，严禁跨场继承！
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceDrafts: [new("action", "行简单缝合术", "手术经过", Cm3EvidenceRole.DirectExecution)],
+            ExtractionConfidence: 0.9,
+            ReviewFlags: Array.Empty<string>());
+
+        var grounded = grounder.VerifyInSessions(record, sessions, [draftInS1, draftInS2]);
+        grounded.Facts.Should().HaveCount(2);
+
+        var f1 = grounded.Facts.Single(f => f.FactId == "op-biopsy");
+        f1.Target!.Raw.Should().Be("肝脏");
+        f1.AnatomicalSite.Should().Be("肝脏右叶");
+        f1.Laterality.Should().Be(Cm3Laterality.Right);
+        f1.Approach.Should().Be("开腹");
+        f1.Extent.Should().Be("楔形");
+        f1.DeviceOrMaterial.Should().BeEmpty("原文未出现的器械必须继续拦截防幻觉");
+        f1.ReviewFlags.Should().Contain("EvidenceUnverified:deviceOrMaterial");
+        f1.ReviewFlags.Should().NotContain("EvidenceUnverified:target");
+        f1.ReviewFlags.Should().NotContain("EvidenceUnverified:approach");
+
+        // 所有自动补充的证据必须精确对应原文 UTF-16 坐标
+        var f1Evs = grounded.Evidences.Where(e => e.FactId == "op-biopsy").ToArray();
+        f1Evs.Should().Contain(e => e.Field == "target" && e.Quote == "肝脏" && e.VerificationStatus == Cm3EvidenceVerification.Verified);
+        f1Evs.Should().Contain(e => e.Field == "approach" && e.Quote == "开腹" && e.EvidenceRole == Cm3EvidenceRole.ContextOnly);
+        foreach (var ev in f1Evs.Where(e => e.Start.HasValue && e.Length.HasValue))
+            record.Substring(ev.Start!.Value, ev.Length!.Value).Should().Be(ev.Quote);
+
+        // 场次2严禁借用场次1的“开腹”
+        var f2 = grounded.Facts.Single(f => f.FactId == "op-s2");
+        f2.Approach.Should().BeNull();
+        f2.ReviewFlags.Should().Contain("EvidenceUnverified:approach");
+    }
+
+    [Fact]
+    public async Task RealWorkbook_LiverWedgeBiopsy_OpenHits5012_AndLaparoscopicHits5014()
+    {
+        var snapshot = RealProvider.Value.GetActiveSnapshot();
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+
+        var openFact = new Cm3OperationFact(
+            FactId: "op-liver-open",
+            SessionId: "s-1",
+            Action: new("活检术", "Biopsy"),
+            Target: new("肝脏右叶", "Liver"),
+            AnatomicalSite: "肝脏右叶",
+            Subsite: null,
+            Laterality: Cm3Laterality.Right,
+            AnatomicalLayer: null,
+            Approach: "开腹",
+            Extent: "楔形",
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-act", "ev-tgt", "ev-app"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>());
+
+        var openRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            openFact,
+            [
+                new Cm3OperationEvidence("ev-act", "op-liver-open", "s-1", "action", "另行肝楔形活检术", 0, 8, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution),
+                new Cm3OperationEvidence("ev-tgt", "op-liver-open", "s-1", "target", "肝脏", 0, 2, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectAttribute),
+                new Cm3OperationEvidence("ev-app", "op-liver-open", "s-1", "approach", "开腹", 0, 2, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.ContextOnly)
+            ],
+            snapshot));
+
+        openRes.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        openRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "50.12");
+
+        var lapFact = openFact with { FactId = "op-liver-lap", Approach = "腹腔镜" };
+        var lapRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            lapFact,
+            [
+                new Cm3OperationEvidence("ev-act", "op-liver-lap", "s-1", "action", "腹腔镜下肝楔形活检术", 0, 10, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution),
+                new Cm3OperationEvidence("ev-tgt", "op-liver-lap", "s-1", "target", "肝脏", 0, 2, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectAttribute),
+                new Cm3OperationEvidence("ev-app", "op-liver-lap", "s-1", "approach", "腹腔镜", 0, 3, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectAttribute)
+            ],
+            snapshot));
+
+        lapRes.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        lapRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "50.14");
+    }
+
     private static Cm3OperationDraft MakeSingleQuoteDraft(
         string draftId, string sessionId, string action, string quote, string? anchorBefore) =>
         new(

@@ -408,7 +408,8 @@ public sealed class Cm3IndexTreeTraverser
 
         foreach (var token in profile.Tokens)
         {
-            var matched = zhParts.Any(p => MatchesTerm(p, token.Text)) ||
+            var isAnatomyField = token.Field is "target" or "anatomicalSite" or "subsite";
+            var matched = zhParts.Any(p => MatchesTerm(p, token.Text, isAnatomyField)) ||
                           (!string.IsNullOrEmpty(token.Text) && enParts.Any(p => MatchesEnglishTerm(p, token.Text)));
 
             if (matched)
@@ -461,7 +462,7 @@ public sealed class Cm3IndexTreeTraverser
         return false;
     }
 
-    private static bool MatchesTerm(string nodePart, string factToken)
+    private static bool MatchesTerm(string nodePart, string factToken, bool isAnatomyField = false)
     {
         if (string.IsNullOrWhiteSpace(nodePart) || string.IsNullOrWhiteSpace(factToken)) return false;
         var a = TrimZhFunctionalSuffix(nodePart.Trim());
@@ -473,9 +474,25 @@ public sealed class Cm3IndexTreeTraverser
         // 严禁反向 a.Contains(b)，防止泛动词"切除"误命中带陌生对象的复合子节点（如"伴增殖腺切除"/"骨软骨炎切除"）。
         if (a.Length >= 2 && b.Contains(a, StringComparison.OrdinalIgnoreCase)) return true;
 
-        // 单字解剖器官（如 "肝"、"胃"、"肠"、"手"、"肺"、"肾"、"脾"、"脑"、"骨"、"腱"、"踝"）仅允许严格等值匹配
-        return a.Length == 1 && b.Length == 1 && string.Equals(a, b, StringComparison.Ordinal);
+        // 单字解剖器官（如 "肝"、"胃"、"肠"、"手"、"肺"、"肾"、"脾"、"脑"、"骨"）
+        if (a.Length == 1)
+        {
+            if (b.Length == 1 && string.Equals(a, b, StringComparison.Ordinal)) return true;
+
+            // 仅限解剖定位字段（target/anatomicalSite/subsite）：支持中文“器官+亚部位”或“方位+器官+亚部位”下位包含（如“肝脏右叶”→“肝”、“右肺上叶”→“肺”、“左肾下极”→“肾”）
+            if (isAnatomyField && b.Length >= 2 && IsSingleCharAnatomyRoot(a[0]))
+            {
+                var stripped = b.TrimStart('左', '右', '双', '单', '上', '下', '前', '后', '内', '外');
+                if (stripped.Length >= 1 && stripped[0] == a[0])
+                    return true;
+            }
+        }
+
+        return false;
     }
+
+    private static bool IsSingleCharAnatomyRoot(char ch) =>
+        ch is '肝' or '胆' or '胰' or '脾' or '胃' or '肠' or '肺' or '心' or '肾' or '脑' or '骨' or '皮' or '眼' or '耳' or '鼻' or '喉' or '舌' or '唇' or '手' or '足' or '腕' or '踝' or '膝' or '髋' or '肩' or '肘' or '颈' or '胸' or '腹' or '盆' or '椎' or '肋';
 
     private static bool MatchesEnglishTerm(string nodeEnPart, string factToken)
     {
@@ -497,6 +514,9 @@ public sealed class Cm3IndexTreeTraverser
     private static string TrimZhFunctionalSuffix(string text)
     {
         var t = text.Trim();
+        // 通用中文实质脏器名归一化（“肝脏→肝”、“肾脏→肾”等），对接 CM3 索引表标准单字脏器节点
+        if (t.Length == 2 && t[1] == '脏' && t[0] is '肝' or '心' or '肾' or '脾' or '肺')
+            return t[..1];
         if (t.Length >= 3 && t.EndsWith("下", StringComparison.Ordinal)) t = t[..^1];
         if (t.Length >= 3 && t.EndsWith("的", StringComparison.Ordinal)) t = t[..^1];
         if (t.Length >= 3 && t.EndsWith("式", StringComparison.Ordinal)) t = t[..^1];
@@ -660,14 +680,47 @@ public sealed class Cm3IndexTreeTraverser
             else if (ext.Equals("Subtotal", StringComparison.OrdinalIgnoreCase)) AddToken("次全", "extent");
             else if (ext.Equals("Local", StringComparison.OrdinalIgnoreCase)) AddToken("局部", "extent");
         }
+        else if (!string.IsNullOrWhiteSpace(fact.Action.Normalized))
+        {
+            // 若模型把范围前缀（如 Partial/Subtotal）写入 actionNormalized 而漏填 extent，仅当已验证原文 quote 中字面存在对应范围词时补全，绝不放行幻觉
+            var actNorm = fact.Action.Normalized.Trim();
+            var verifiedQuotes = verifiedEvidences
+                .Where(e => e.FactId == fact.FactId &&
+                            e.VerificationStatus is Cm3EvidenceVerification.Verified or Cm3EvidenceVerification.SpanAmbiguous)
+                .Select(e => e.Quote)
+                .ToArray();
+
+            if (actNorm.Contains("Partial", StringComparison.OrdinalIgnoreCase) &&
+                verifiedQuotes.Any(q => q.Contains("部分", StringComparison.Ordinal)))
+                AddToken("部分", "action");
+            else if (actNorm.Contains("Subtotal", StringComparison.OrdinalIgnoreCase) &&
+                     verifiedQuotes.Any(q => q.Contains("次全", StringComparison.Ordinal)))
+                AddToken("次全", "action");
+        }
 
         if (!string.IsNullOrWhiteSpace(fact.Approach))
         {
             var app = fact.Approach.Trim();
-            if (app.Equals("Laparoscopic", StringComparison.OrdinalIgnoreCase)) AddToken("腹腔镜", "approach");
-            else if (app.Equals("Open", StringComparison.OrdinalIgnoreCase)) AddToken("开放", "approach");
-            else if (app.Equals("Percutaneous", StringComparison.OrdinalIgnoreCase)) AddToken("经皮", "approach");
-            else if (app.Equals("Endoscopic", StringComparison.OrdinalIgnoreCase)) AddToken("内镜", "approach");
+            if (app.Equals("Laparoscopic", StringComparison.OrdinalIgnoreCase))
+                AddToken("腹腔镜", "approach", isAlias: true);
+            else if (app.Equals("Open", StringComparison.OrdinalIgnoreCase))
+                AddToken("开放", "approach", isAlias: true);
+            else if (app.Equals("Percutaneous", StringComparison.OrdinalIgnoreCase))
+                AddToken("经皮", "approach", isAlias: true);
+            else if (app.Equals("Endoscopic", StringComparison.OrdinalIgnoreCase))
+                AddToken("内镜", "approach", isAlias: true);
+
+            // 通用中文开放式入路（开腹/开胸/开颅/切开）桥接至 CM3 索引标准入路词“开放”
+            if ((app.Contains("开腹", StringComparison.Ordinal) ||
+                 app.Contains("开胸", StringComparison.Ordinal) ||
+                 app.Contains("开颅", StringComparison.Ordinal) ||
+                 app.Contains("切开", StringComparison.Ordinal)) &&
+                !app.Contains("腹腔镜", StringComparison.Ordinal) &&
+                !app.Contains("胸腔镜", StringComparison.Ordinal) &&
+                !app.Contains("闭合", StringComparison.Ordinal))
+            {
+                AddToken("开放", "approach", isAlias: true);
+            }
         }
 
         return new FactAttributeProfile(tokens);

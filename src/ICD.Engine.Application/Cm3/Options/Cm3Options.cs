@@ -7,6 +7,9 @@ public sealed class Cm3Options
 
     public bool Enabled { get; set; } = true;
 
+    /// <summary>CM3 索引工作簿路径（支持相对路径自动向上探测）。</summary>
+    public string WorkbookPath { get; set; } = "knowledge/CM3手术索引表.xlsx";
+
     /// <summary>单次事实检索允许访问的最大节点数；触顶时必须置 SearchCompleted=false。</summary>
     public int MaxSearchNodes { get; set; } = 2000;
 

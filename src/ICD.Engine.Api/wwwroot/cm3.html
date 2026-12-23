@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ICD-9-CM-3 手术记录双引擎解析与核对工作台</title>
+  <link rel="stylesheet" href="/css/app.css?v=20261223a" />
+  <link rel="stylesheet" href="/css/cm3.css?v=20261223a" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="brand-mark brand-mark-cm3">CM3</div>
+      <div>
+        <h1>ICD-9-CM-3 手术记录双引擎解析与核对工作台</h1>
+        <p class="brand-sub">引擎一：独立手术事实抽取 &amp; UTF-16 原文证据反查 · 引擎二：确定性 CM3 索引树与转引图推理</p>
+      </div>
+    </div>
+    <div class="topbar-status">
+      <span id="cm3SnapshotBadge" class="status-pill status-neutral">
+        <span class="dot"></span>
+        <span>CM3 快照检测中...</span>
+      </span>
+      <span id="cm3OllamaBadge" class="status-pill status-neutral">
+        <span class="dot"></span>
+        <span>本地模型检测中...</span>
+      </span>
+      <button id="btnOpenCm3Search" class="btn btn-ghost btn-sm" type="button">检索 CM3 索引树</button>
+      <button id="btnToggleCm3Json" class="btn btn-ghost btn-sm" type="button" disabled>原始 JSON</button>
+      <a href="/index.html" class="btn btn-ghost btn-sm link-btn">返回 ICD-10 诊断页</a>
+    </div>
+  </header>
+
+  <main class="container cm3-container">
+    <!-- 顶部控制与模式区 -->
+    <section class="card cm3-toolbar-card">
+      <div class="cm3-toolbar-top">
+        <div class="mode-group">
+          <span class="mode-label">执行模式：</span>
+          <div class="segmented" id="modeSegmented" role="radiogroup" aria-label="解析执行模式">
+            <button type="button" class="seg-btn active" data-ai="true" id="btnModeAi">
+              本地 Qwen 7B 混合模式
+            </button>
+            <button type="button" class="seg-btn" data-ai="false" id="btnModeDet">
+              纯确定性离线模式
+            </button>
+          </div>
+          <span id="modeHint" class="muted mode-hint">由本机受控模型抽取独立事实并强制原文反查，索引路径与四级定级全由确定性引擎裁决</span>
+        </div>
+
+        <div class="toolbar-actions">
+          <label class="inline-field">
+            <span class="muted">记录编号</span>
+            <input id="recordIdInput" type="text" value="SAMPLE-01" placeholder="可选匿名编号" />
+          </label>
+          <button id="btnRunCm3" class="btn btn-primary" type="button">开始解析手术记录</button>
+          <button id="btnCancelCm3" class="btn btn-ghost btn-sm hidden" type="button">取消</button>
+        </div>
+      </div>
+
+      <div class="preset-bar cm3-preset-bar">
+        <span class="preset-label">合成样例直达：</span>
+        <div id="cm3PresetList" class="preset-list"></div>
+        <span class="privacy-note">隐私保护：解析仅在本机执行，不记录病历原文日志，不写入数据库。</span>
+      </div>
+
+      <!-- SSE 实时进度条 -->
+      <div id="progressBarBox" class="cm3-progress hidden">
+        <div class="progress-spinner"></div>
+        <div class="progress-text-wrap">
+          <div id="progressStageText" class="progress-title">正在准备解析...</div>
+          <div id="progressSubText" class="progress-sub muted">本地模型首次冷启动可能需要数秒，请稍候</div>
+        </div>
+        <span id="progressElapsed" class="mono muted">0.0s</span>
+      </div>
+
+      <!-- 结果摘要条 -->
+      <div id="cm3SummaryStrip" class="summary-strip cm3-summary hidden">
+        <div class="summary-item">
+          <span class="summary-k">场次 / 事实</span>
+          <span id="sumSessionFact" class="mono">-</span>
+        </div>
+        <div class="summary-item">
+          <span class="summary-k">唯一精确命中</span>
+          <span id="sumExactCount" class="badge badge-ok">-</span>
+        </div>
+        <div class="summary-item">
+          <span class="summary-k">多候选 / 部分匹配</span>
+          <span id="sumAmbiguousCount" class="badge badge-warn">-</span>
+        </div>
+        <div class="summary-item">
+          <span class="summary-k">证据反查率</span>
+          <span id="sumGroundingRate" class="mono">-</span>
+        </div>
+        <div class="summary-item">
+          <span class="summary-k">拦截幻觉引用</span>
+          <span id="sumRejectedQuotes" class="mono">-</span>
+        </div>
+        <div class="summary-item">
+          <span class="summary-k">AI 协同状态</span>
+          <span id="sumAiState" class="badge">-</span>
+        </div>
+        <div class="summary-item">
+          <span class="summary-k">总耗时</span>
+          <span id="sumCm3Elapsed" class="mono highlight-ms">-</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 全局警示（降级、搜索未完成、幻觉拦截等） -->
+    <div id="cm3AlertBox" class="alert-stack hidden"></div>
+
+    <!-- 主双栏核对工作区 -->
+    <div class="cm3-workspace">
+      <!-- 左栏：原文输入与 UTF-16 证据高亮联动 -->
+      <section class="card cm3-source-panel">
+        <div class="panel-header">
+          <div>
+            <h2>① 手术记录原文 &amp; UTF-16 证据定位</h2>
+            <p class="panel-sub">保留原始换行与精确坐标 · 点击右侧事实或证据徽章可自动滚动高亮原文</p>
+          </div>
+          <div class="source-tabs">
+            <button type="button" class="filter-btn active" id="tabEditSource">编辑原文</button>
+            <button type="button" class="filter-btn" id="tabHighlightSource" disabled>证据高亮视图</button>
+          </div>
+        </div>
+
+        <div id="sourceEditPane" class="source-pane">
+          <textarea
+            id="recordTextInput"
+            class="cm3-textarea"
+            spellcheck="false"
+            placeholder="请粘贴完整手术记录（支持超长文本与同次住院多次手术记录，完整保留换行；严禁提交含患者真实姓名/住院号信息到公网）..."
+          ></textarea>
+          <div class="textarea-footer">
+            <span id="charCountLabel" class="mono muted">0 字符（UTF-16）</span>
+            <div class="btn-group">
+              <button type="button" id="btnCopySource" class="btn btn-ghost btn-sm">复制原文</button>
+              <button type="button" id="btnClearSource" class="btn btn-ghost btn-sm">清空</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="sourceHighlightPane" class="source-pane hidden">
+          <div class="highlight-legend">
+            <span class="legend-chip"><span class="swatch swatch-direct"></span>直接执行/属性证据</span>
+            <span class="legend-chip"><span class="swatch swatch-context"></span>上下文/计划/既往</span>
+            <span class="legend-chip"><span class="swatch swatch-active"></span>当前选中事实高亮</span>
+            <button type="button" id="btnClearFocus" class="btn btn-ghost btn-sm ml-auto hidden">清除聚焦</button>
+          </div>
+          <div id="highlightedRecordView" class="cm3-highlighted-doc"></div>
+        </div>
+      </section>
+
+      <!-- 右栏：分场次双引擎逐层核对视图 -->
+      <section class="card cm3-result-panel">
+        <div class="panel-header">
+          <div>
+            <h2>② 双引擎解析与索引推理明细</h2>
+            <p class="panel-sub">上层看引擎一抽取的独立手术事实，下层看引擎二确定性 CM3 索引路径与四级定级</p>
+          </div>
+          <div class="filter-pills" id="factFilterBar">
+            <button type="button" class="filter-btn active" data-filter="all">全部事实</button>
+            <button type="button" class="filter-btn" data-filter="performed">已实施</button>
+            <button type="button" class="filter-btn" data-filter="non-performed">改行/未实施/既往</button>
+            <button type="button" class="filter-btn" data-filter="review">待核对</button>
+          </div>
+        </div>
+
+        <div id="cm3EmptyState" class="cm3-empty-box">
+          <h3>粘贴一份手术记录，或点击上方「合成样例直达」立即体验</h3>
+          <p>系统将依次执行：场次切分 → 手术事实抽取与原文 UTF-16 反查 → CM3 19,671 节点索引树遍历与 1,828 条转引穿透 → 四级定级与临床差异解读。</p>
+        </div>
+
+        <div id="cm3SessionResults" class="cm3-session-list hidden"></div>
+      </section>
+    </div>
+
+    <!-- 底部：轻量人工复核与标准脱敏导出 -->
+    <section id="cm3ReviewSection" class="card cm3-review-section hidden">
+      <details id="cm3ReviewDetails">
+        <summary class="cm3-review-summary">
+          <span>③ 轻量人工核对与本地脱敏样本导出（可选，纯浏览器本地导出，不落库）</span>
+          <span class="muted">核对完可导出兼容 labels.json 的结构，用于后续评测</span>
+        </summary>
+        <div class="cm3-review-body">
+          <div id="cm3ReviewRows" class="cm3-review-rows"></div>
+          <div class="cm3-review-actions">
+            <label class="inline-field">
+              <span class="muted">核对人</span>
+              <input id="cm3ReviewerInput" type="text" value="ClinicalReviewer" />
+            </label>
+            <button type="button" id="btnExportLabelJson" class="btn btn-primary btn-sm">下载脱敏人工核对 JSON</button>
+            <span id="exportFeedback" class="muted"></span>
+          </div>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <!-- CM3 索引节点详情弹窗 -->
+  <div id="cm3NodeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cm3NodeModalTitle">
+    <div class="modal-backdrop" data-close="cm3NodeModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="cm3NodeModalTitle">CM3 索引节点详情</h3>
+          <p id="cm3NodeModalSub" class="panel-sub mono">-</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-close="cm3NodeModal">关闭</button>
+      </div>
+      <div id="cm3NodeModalBody" class="modal-body">加载中...</div>
+    </div>
+  </div>
+
+  <!-- CM3 索引树搜索弹窗 -->
+  <div id="cm3SearchModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cm3SearchModalTitle">
+    <div class="modal-backdrop" data-close="cm3SearchModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="cm3SearchModalTitle">CM3 手术索引树实时检索</h3>
+          <p class="panel-sub">在 19,671 个 CM3 索引节点中按中文词项、英文词项或编码检索，点击节点可查看完整祖先链与指引</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-close="cm3SearchModal">关闭</button>
+      </div>
+      <div class="modal-body">
+        <form id="cm3IndexSearchForm" class="search-row">
+          <input id="cm3IndexSearchInput" type="text" placeholder="输入手术主导词、部位或 CM3 编码，例如：胆囊切除术、51.24、活检、腹腔镜..." />
+          <button class="btn btn-primary" type="submit">检索</button>
+        </form>
+        <div id="cm3IndexSearchResults" class="search-results mt-12"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 原始 JSON 弹窗 -->
+  <div id="cm3JsonModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cm3JsonModalTitle">
+    <div class="modal-backdrop" data-close="cm3JsonModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="cm3JsonModalTitle">CM3 双引擎原始响应 JSON</h3>
+          <p class="panel-sub">POST /api/v1/cm3/match/stream</p>
+        </div>
+        <div class="btn-group">
+          <button id="btnCopyCm3Json" type="button" class="btn btn-ghost btn-sm">复制 JSON</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-close="cm3JsonModal">关闭</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <pre id="cm3RawJsonPre" class="json-pre"></pre>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/cm3.js?v=20261223a"></script>
+</body>
+</html>

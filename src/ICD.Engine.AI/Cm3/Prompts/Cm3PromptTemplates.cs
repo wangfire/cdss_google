@@ -15,10 +15,10 @@ public static class Cm3PromptTemplates
         """
         你是严谨的临床手术事实结构化抽取助手。你的任务仅是从单场手术记录原文中抽取实际手术/操作事实，严禁输出任何 ICD/CM3 编码或分类路径。
         必须严格遵守以下规则：
-        1. 每个独立手术动作建立一个对象。actionRaw、targetRaw、anatomicalSite、approach、extent、sourceTitleText 均必须使用原文中文词（例如 actionRaw="切除术" 或 "活组织检查"，targetRaw="阑尾" 或 "肝"，不要把入路和范围塞进 actionRaw）；actionNormalized/targetNormalized 才填标准英文术语。同一操作标题与正文重复描述时合并为一个对象，保留全部证据。
-        2. 必须准确判断 executionStatus：实际完成=Performed，部分完成=PartiallyPerformed，中止前已完成=AbortedAfterPartial，被术中改行替代的原计划术式=Superseded，明确取消/未做=NotPerformed，仅拟行=Planned，既往史=Historical，不确定=Uncertain。
+        1. 每个独立手术动作建立一个对象。actionRaw、targetRaw、anatomicalSite、approach、extent、sourceTitleText 均必须使用原文中文词（例如 actionRaw="切除术" 或 "活组织检查"，targetRaw="阑尾" 或 "肝"，extent="部分" 或 "楔形"，不要把入路或范围塞进 actionRaw）；actionNormalized/targetNormalized 才填标准英文核心术语（且 actionNormalized 仅填动作本身如 "Cholecystectomy"、"Biopsy"，严禁混入入路词如 "Laparoscopic" 或范围词如 "Partial"，范围词务必单独填入 extent）。同一操作标题与正文重复描述时合并为一个对象，保留全部证据。
+        2. 必须准确判断 executionStatus：实际完成=Performed，部分完成=PartiallyPerformed，中止前已完成=AbortedAfterPartial，被术中改行替代的原计划术式=Superseded，明确取消/未做=NotPerformed，仅拟行=Planned，既往史=Historical，不确定=Uncertain。若术中已中转改变入路（例如由腹腔镜中转开腹），中转之后实施的所有后续操作应记录中转后的实际入路（如 "开腹"），严禁继续沿用已被放弃的原入路。
         3. 正文中明确实施、但标题未列出的独立操作必须抽取；仅标本送检不得虚构独立活检。原文未提及的属性必须填 null（严禁填 "NotSpecified"、"无" 或猜测值）。
-        4. 每个操作必须在 evidences 中提供至少一条 field="action" 的证据；每条 quote 必须是 <<<RECORD>>> 原文中原封不动连续出现的逐字中文子串（严禁跨句拼接、严禁改写或加箭头，直接摘录包含该操作及属性的原文短句即可，如词重复请填紧邻 anchorBefore/anchorAfter）。
+        4. 每个操作必须在 evidences 中提供至少一条 field="action" 的证据；每条 quote 必须是 <<<RECORD>>> 原文中原封不动连续出现的逐字中文子串（严禁跨句拼接、严禁改写或加箭头）。如果 targetRaw、anatomicalSite、laterality、extent 或 approach 出现在同一句的前半句或前文，请尽量摘录包含这些属性的完整原文短句，或为该字段额外增加一条对应的逐字证据（如 field="anatomicalSite" / "approach"）。
 
         【1-shot 规范示例】
         输入片段：

@@ -1,12 +1,22 @@
 using System.Text.Json.Serialization;
 using ICD.Engine.AI;
+using ICD.Engine.AI.Cm3;
+using ICD.Engine.Api.Services;
+using ICD.Engine.Application.Cm3.Contracts;
+using ICD.Engine.Application.Cm3.Matching;
+using ICD.Engine.Application.Cm3.Options;
 using ICD.Engine.Application.Interfaces;
 using ICD.Engine.Application.Options;
 using ICD.Engine.Application.Services;
 using ICD.Engine.Infrastructure;
+using ICD.Engine.Infrastructure.Cm3.Terminology;
 using ICD.Engine.Matching;
+using ICD.Engine.Matching.Cm3;
 using ICD.Engine.Parsing;
+using ICD.Engine.Parsing.Cm3.EvidenceGrounding;
+using ICD.Engine.Parsing.Cm3.FactAssembly;
 using ICD.Engine.Rules;
+using Microsoft.Extensions.Options;
 using Serilog;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -18,6 +28,7 @@ builder.Host.UseSerilog((ctx, lc) => lc
 builder.Services.Configure<MatchingLimitsOptions>(builder.Configuration.GetSection(MatchingLimitsOptions.SectionName));
 builder.Services.Configure<FeatureFlagsOptions>(builder.Configuration.GetSection(FeatureFlagsOptions.SectionName));
 builder.Services.Configure<SnapshotOptions>(builder.Configuration.GetSection(SnapshotOptions.SectionName));
+builder.Services.Configure<Cm3Options>(builder.Configuration.GetSection(Cm3Options.SectionName));
 
 builder.Services.AddIcdInfrastructure(builder.Configuration);
 
@@ -37,6 +48,40 @@ builder.Services.AddSingleton<IMatchingStrategy, AbortionStrategy>();
 builder.Services.AddSingleton<IStrategyRouter, StrategyRouter>();
 builder.Services.AddSingleton<IExternalSemanticAssistClient, NullExternalSemanticAssistClient>();
 builder.Services.AddScoped<IICDMatchingOrchestrator, ICDMatchingOrchestrator>();
+
+// CM3 手术事实抽取与索引推理双引擎独立 DI 装配（与诊断引擎物理隔离，只读文件快照）
+builder.Services.AddSingleton(sp =>
+{
+    var cm3Opts = sp.GetRequiredService<IOptions<Cm3Options>>().Value;
+    var env = sp.GetRequiredService<IWebHostEnvironment>();
+    return new ApiCm3KnowledgeSnapshotProvider(cm3Opts.WorkbookPath, env.ContentRootPath);
+});
+builder.Services.AddSingleton<ICm3KnowledgeSnapshotProvider>(sp => sp.GetRequiredService<ApiCm3KnowledgeSnapshotProvider>());
+builder.Services.AddSingleton<ICm3TerminologyAliasStore>(_ => Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+builder.Services.AddSingleton<ICm3IndexMatcher, Cm3IndexMatcher>();
+builder.Services.AddSingleton<Cm3EvidenceGrounder>();
+builder.Services.AddSingleton<ICm3EvidenceGrounder>(sp => sp.GetRequiredService<Cm3EvidenceGrounder>());
+builder.Services.AddSingleton<ICm3SemanticAssistService>(sp =>
+{
+    var cm3Opts = sp.GetRequiredService<IOptions<Cm3Options>>().Value;
+    if (!cm3Opts.Ai.Enabled)
+        return new NullCm3SemanticAssistService();
+    var client = sp.GetRequiredService<OpenAiCompatibleModelClient>();
+    return new Cm3SemanticAssistService(client);
+});
+builder.Services.AddSingleton(sp =>
+{
+    var cm3Opts = sp.GetRequiredService<IOptions<Cm3Options>>().Value;
+    return new OpenAiCompatibleModelClient(cm3Opts.Ai);
+});
+builder.Services.AddSingleton<ICm3OperationFactExtractor>(sp =>
+{
+    var aiAssist = sp.GetRequiredService<ICm3SemanticAssistService>();
+    var grounder = sp.GetRequiredService<Cm3EvidenceGrounder>();
+    var cm3Opts = sp.GetRequiredService<IOptions<Cm3Options>>().Value;
+    return new Cm3OperationFactExtractor(aiAssist, grounder, cm3Opts);
+});
+builder.Services.AddSingleton<Cm3DualEngineOrchestrator>();
 
 builder.Services.AddControllers()
     .AddJsonOptions(opts => opts.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -62,6 +107,19 @@ if (snapOpts.WarmupOnStartup)
         Log.Warning(ex, "Snapshot warmup skipped or failed during startup.");
         if (snapOpts.FailStartupIfNoActiveDataset) throw;
     }
+}
+
+// 预热 CM3 文件级只读知识快照（失败不影响原 ICD-10 诊断服务启动）
+var cm3SnapProvider = app.Services.GetRequiredService<ApiCm3KnowledgeSnapshotProvider>();
+if (cm3SnapProvider.IsAvailable)
+{
+    var cm3Snap = cm3SnapProvider.GetActiveSnapshot();
+    Log.Information("CM3 knowledge snapshot loaded: version={VersionId}, nodes={NodeCount}, roots={RootCount}",
+        cm3Snap.Version.VersionId, cm3Snap.NodesById.Count, cm3Snap.RootIds.Length);
+}
+else
+{
+    Log.Warning("CM3 knowledge snapshot unavailable: {Reason}", cm3SnapProvider.UnavailableReason);
 }
 
 app.UseExceptionHandler(errApp =>

@@ -13,6 +13,17 @@ public sealed record Cm3DualEngineRunResult(
     bool AiDegraded,
     Cm3DegradeReason? DegradeReason);
 
+/// <summary>双引擎执行阶段进度事件（供 SSE 流式推送，不含病历原文）。</summary>
+public sealed record Cm3ExecutionProgressEvent(
+    string Stage,
+    string Message,
+    int? SessionCount = null,
+    int? FactIndex = null,
+    int? TotalFacts = null,
+    string? FactId = null,
+    bool? AiDegraded = null,
+    Cm3DegradeReason? DegradeReason = null);
+
 /// <summary>
 /// CM3 手术事实抽取与索引推理双引擎端到端编排器（V1.0 §3 / §5.4 / §7）：
 /// - 单次请求入口处冻结一个不可变 CM3 知识快照，全程不跨版本；
@@ -40,20 +51,46 @@ public sealed class Cm3DualEngineOrchestrator
         _aiAssist = aiAssist ?? new NullCm3SemanticAssistService();
     }
 
-    public async Task<Cm3DualEngineRunResult> RunAsync(Cm3ExtractionRequest request, CancellationToken ct = default)
+    public Task<Cm3DualEngineRunResult> RunAsync(Cm3ExtractionRequest request, CancellationToken ct = default)
+        => RunAsync(request, onProgress: null, ct);
+
+    public async Task<Cm3DualEngineRunResult> RunAsync(
+        Cm3ExtractionRequest request,
+        Func<Cm3ExecutionProgressEvent, Task>? onProgress,
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         ct.ThrowIfCancellationRequested();
 
         // 1. 入口冻结单一不可变知识快照版本
         var snapshot = _snapshotProvider.GetActiveSnapshot();
+        var allowAi = request.AllowAiAssist && _aiAssist.IsEnabled;
+
+        if (onProgress is not null)
+        {
+            await onProgress(new Cm3ExecutionProgressEvent(
+                Stage: "extracting_facts",
+                Message: allowAi
+                    ? "已锁定 CM3 知识快照，正在进行场次切分与手术事实抽取（本地模型协同）..."
+                    : "已锁定 CM3 知识快照，正在进行场次切分与确定性手术事实抽取...")).ConfigureAwait(false);
+        }
 
         // 2. 事实抽取引擎（含反查硬校验与降级）
         var extraction = await _factExtractor.ExtractAsync(request, ct).ConfigureAwait(false);
 
         var aiDegraded = extraction.AiDegraded;
         var degradeReason = extraction.DegradeReason;
-        var allowAi = request.AllowAiAssist && _aiAssist.IsEnabled;
+
+        if (onProgress is not null)
+        {
+            await onProgress(new Cm3ExecutionProgressEvent(
+                Stage: "facts_extracted",
+                Message: $"已完成事实抽取：{extraction.Sessions.Count} 个场次，{extraction.Facts.Count} 条手术事实（证据反查率 {extraction.EvidenceGroundingRate:P0}）。",
+                SessionCount: extraction.Sessions.Count,
+                TotalFacts: extraction.Facts.Count,
+                AiDegraded: aiDegraded,
+                DegradeReason: degradeReason)).ConfigureAwait(false);
+        }
 
         var evidencesByFact = extraction.Evidences
             .GroupBy(e => e.FactId, StringComparer.Ordinal)
@@ -62,9 +99,24 @@ public sealed class Cm3DualEngineOrchestrator
         var matchResults = new List<Cm3MatchResult>(extraction.Facts.Count);
 
         // 3. 逐事实执行确定性 CM3 索引推理
-        foreach (var fact in extraction.Facts)
+        for (var i = 0; i < extraction.Facts.Count; i++)
         {
+            var fact = extraction.Facts[i];
             ct.ThrowIfCancellationRequested();
+
+            if (onProgress is not null)
+            {
+                await onProgress(new Cm3ExecutionProgressEvent(
+                    Stage: "matching_fact",
+                    Message: $"正在对第 {i + 1}/{extraction.Facts.Count} 条事实执行 CM3 索引树与转引图推理...",
+                    SessionCount: extraction.Sessions.Count,
+                    FactIndex: i + 1,
+                    TotalFacts: extraction.Facts.Count,
+                    FactId: fact.FactId,
+                    AiDegraded: aiDegraded,
+                    DegradeReason: degradeReason)).ConfigureAwait(false);
+            }
+
             var factEvidences = evidencesByFact.TryGetValue(fact.FactId, out var evs)
                 ? evs
                 : Array.Empty<Cm3OperationEvidence>();

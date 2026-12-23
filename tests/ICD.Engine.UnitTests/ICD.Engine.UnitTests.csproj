@@ -20,6 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\ICD.Engine.Api\ICD.Engine.Api.csproj" />
     <ProjectReference Include="..\..\src\ICD.Engine.ImportCli\ICD.Engine.ImportCli.csproj" />
     <ProjectReference Include="..\..\src\ICD.Engine.Domain\ICD.Engine.Domain.csproj" />
     <ProjectReference Include="..\..\src\ICD.Engine.Application\ICD.Engine.Application.csproj" />
