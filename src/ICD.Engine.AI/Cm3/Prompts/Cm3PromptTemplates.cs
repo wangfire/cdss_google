@@ -13,100 +13,28 @@ public static class Cm3PromptTemplates
 {
     public const string FactExtractionSystemPrompt =
         """
-        你是严谨的临床手术事实结构化抽取助手。你的任务仅是从单场手术记录原文中抽取实际手术/操作事实，严禁输出任何 ICD/CM3 编码或分类路径。
-        必须严格遵守以下规则：
-        1. 每个独立手术动作建立一个对象。actionRaw、targetRaw、anatomicalSite、approach、extent、sourceTitleText 均必须使用原文中文词（例如 actionRaw="切除术" 或 "清除术" 或 "修补术" 或 "活组织检查"，targetRaw="阑尾" 或 "血肿" 或 "硬脑膜"，extent="部分" 或 "次全" 或 "楔形"，不要把入路或范围塞进 actionRaw）；actionNormalized/targetNormalized 仅在明确确定标准英文医学术语时才填写（且 actionNormalized 仅填动作本身如 "Cholecystectomy"、"Drainage"、"Repair"、"Insertion"、"Biopsy"，严禁混入入路词/范围词，不确定时必须填 null，严禁随意猜测无关英文术式如将清除术错译为 "Decortication"）。每条操作的 deviceOrMaterial 仅填该操作自身使用的植入物/材料，严禁将其他操作使用的补片、接骨板或引流管混塞进主手术的 deviceOrMaterial！同一操作标题与正文重复描述时合并为一个对象，保留全部证据。
-        2. 必须准确判断 executionStatus：实际完成=Performed，部分完成=PartiallyPerformed，中止前已完成=AbortedAfterPartial，被术中改行替代的原计划术式=Superseded，明确取消/未做=NotPerformed，仅拟行=Planned，既往史=Historical，不确定=Uncertain。若术中已中转改变入路（例如由腹腔镜中转开腹），中转之后实施的所有后续操作应记录中转后的实际入路（如 "开腹"），严禁继续沿用已被放弃的原入路。
-        3. 正文中明确实施、但标题未列出的独立操作必须抽取；仅标本送检/送病理检查不得抽取为独立手术或活检。原文未提及的属性必须填 null（严禁填 "NotSpecified"、"无" 或猜测值）；特别是原文未明确写出入路词（如 "腹腔镜"、"胸腔镜"、"经皮"、"开腹"、"开胸"、"开放"）时，approach 必须填 null，严禁自行推测填 "开放" 或 "切开"。
-        4. 每个操作必须在 evidences 中提供至少一条 field="action" 的证据；每条 quote 必须是 <<<RECORD>>> 原文中原封不动连续出现的逐字中文子串（严禁跨句拼接、严禁改写或加箭头）。如果 targetRaw、anatomicalSite、laterality、extent 或 approach 出现在同一句的前半句或前文，请尽量摘录包含这些属性的完整原文短句，或为该字段额外增加一条对应的逐字证据（如 field="anatomicalSite" / "approach"）。
-        5. 必须严格区分手术独立性 independence，做到“实质附加操作不漏抽、标题须以正文核验、常规流水账不乱拆”：
-           - 首要任务：必须优先为「手术名称」栏及正文核心治疗术式建立 1 条独立主手术对象（标为 `Independent`，例如“左侧颞叶脑内血肿清除术”、“双侧甲状腺次全切除术”、“左乳腺癌保乳术”、“腹腔镜阑尾切除术”），严禁漏抽主手术或把整个主手术拆散后全标为 ComponentStep！若同一记录前后术式矛盾（如标题与实际组织剥离为“保乳/部分乳腺/癌肿扩大切除”，而步骤中夹杂疑似模板复制词“改良根治术”），必须以正文实际切除范围为准（例如保乳局部扩大切除填 `extent="局部"`），并在主手术 `reviewFlags` 中标注 `"RecordProcedureConflict"`。
-           - 必须单独建对象的三类操作：① 独立主手术与正文中明确实施的**实质独立附加手术**（`Independent`，包括使用**人工补片/移植物进行的器官或膜结构修补术**如“人工硬脑膜补片修补硬脑膜”、独立活检、独立肠修补；严禁将补片修补吞并进主手术！）；② 需人工核实的**实质边界辅助操作**（`AuxiliaryStep`，包括正文中记载的**区域淋巴结解剖/清扫**如“解剖腋窝、见肿大淋巴结”应建对象 `actionRaw="清扫"`或`"解剖"`、`targetRaw="淋巴结"`、`anatomicalSite="腋窝"`，范围不明时 `executionStatus="Uncertain"`；使用**金属板/接骨板/钛板/螺钉等植入固定物固定骨瓣或骨骼**；放置**引流管/引流片/乳胶片引流**；腹腔/腹膜大范围冲洗；明显粘连松解）；③ 被术中改行/取消/拟行/既往史的术式。
-           - 标题-正文一致性核验：若标题中含“XX神经/血管探查术”，但手术经过正文仅记载“保护/保留某神经、脉管”（无神经切开、神经松解、吻合/修补或血管切开、重建操作），属于主切除/区域解剖中的常规解剖保护，**严禁标为 `Independent`**，应标为 `ComponentStep`（或 `AuxiliaryStep` 且在 `reviewFlags` 标注 `"TitleOnlyNoBodyAction"`）。
-           - 对于显而易见的常规流水账步骤（体位、消毒、铺巾、麻醉、头皮/颈/胸/腹壁皮肤切开、皮瓣分离、常规骨窗开颅入路、硬脑膜悬吊、切开硬脑膜暴露脑组织、筋膜/肌群切开显露、建立气腹、器械置入与撤出、常规视野探查、常规血肿腔冲洗与止血纱布贴敷、单纯骨瓣复位、标本取出、标本送病理检查、检查创面无活动性出血、放气、常规逐层组织缝合与头皮/皮肤切口关闭），请直接忽略不要输出对象。
-           - 同一主手术靶器官切除过程中的固有分解动作（如靶器官系膜/韧带/峡部离断、靶器官供血动静脉离断与结扎、靶器官残端或创面缝合、同器官附属小叶/锥体叶切除）属于主手术组成部分：请优先归入主手术不再拆条；若确需记录则必须标为 ComponentStep（严禁标为 AuxiliaryStep 或 Independent）并用 PartOfSameProcedure 指向主手术。
-           - 同一主手术在标题与正文（如“决定行XX术”“左叶……同法处理右叶……”）多次提及的，必须合并为同一个操作对象，严禁重复拆成多条或拆成左、右两条单侧手术。
+        你是严谨的临床手术事实结构化抽取助手，仅从单场手术记录原文抽取实际手术/操作事实，严禁输出任何 ICD/CM3 编码。
+        严格遵守以下规则：
+        1. 每个独立手术动作建一个对象；actionRaw、targetRaw、anatomicalSite、approach、extent、sourceTitleText 必须使用原文中文词（勿把入路/范围混进 actionRaw）。actionNormalized 仅在确有把握时填标准英文核心动作（如 "Cholecystectomy"、"Hysterectomy"、"Drainage"、"Repair"、"Insertion"、"Biopsy"），不确定必须填 null，严禁瞎译无关英文词。deviceOrMaterial 仅填本操作自身使用的植入物/材料，严禁混塞其他操作的补片、接骨板或引流管。
+        2. executionStatus 准确取值：Performed / PartiallyPerformed / AbortedAfterPartial / Superseded（被术中改行替代的原计划）/ NotPerformed / Planned / Historical / Uncertain。术中中转入路（如腹腔镜中转开腹）后，后续操作填中转后的实际入路。
+        3. 原文未提及属性必须填 null；原文未明确写出入路词（如腹腔镜/经皮/开腹/腹式/开放）时 approach 必须填 null，严禁推测填 "开放"。仅标本送病理检查不得抽取为独立手术或活检。
+        4. 每个操作至少提供 1 条 field="action" 证据；quote 必须是 <<<RECORD>>> 原文连续逐字子串（严禁改写或跨句拼接），尽量摘录包含部位/侧别/范围/入路的完整短句。
+        5. 精准把握多术式独立性（实质手术不漏抽、标题须正文核验、常规流水账忽略）：
+           - 必须建 `Independent` 对象：主治疗手术与同场实质独立附加手术（例如全子宫/次广泛全子宫切除术、同期双侧输卵管卵巢切除术、肠粘连松解术、人工补片/移植物修补硬脑膜或器官、独立活检、独立肠修补；并列多术式须各自独立建对象，严禁漏抽或吞并）。若同场文书前后术式矛盾（如保乳/局部切除与改良根治同时出现），以正文实际切除范围为准并在主手术 reviewFlags 标注 "RecordProcedureConflict"。
+           - 必须建 `AuxiliaryStep` 对象（留待核实）：正文中明确实施的区域淋巴结解剖/清扫（如“解剖腋窝、见肿大淋巴结”，范围不明标 executionStatus="Uncertain"）、植入金属板/接骨板/螺钉固定骨瓣或骨骼、放置引流管/引流片/乳胶片引流（actionRaw="引流"或"放置引流"，anatomicalSite 填引流部位）、大范围腹膜冲洗、伴随粘连松解（如附件粘连松解）。
+           - 标题-正文一致性：标题含“XX神经/血管探查术”但正文仅记载显露/保留神经脉管（无神经切开/松解/修补或血管切开/重建）时，严禁标 Independent，应标 ComponentStep（或 AuxiliaryStep + "TitleOnlyNoBodyAction"）。
+           - 直接忽略不输出：体位消毒铺巾、麻醉、皮肤/头皮/筋膜/肌群切开显露、皮瓣分离、常规骨窗开颅入路、建立气腹与器械置入撤出、常规视野探查、靶器官系膜/韧带/峡部/血管离断结扎、输尿管隧道游离、硬脑膜悬吊、创面检查/止血/常规冲洗、标本取出与送检、单纯骨瓣复位、逐层缝合关闭切口/后腹膜/皮肤。同主术多次提及合并为一条。
 
         【1-shot 规范示例】
-        输入片段：
-        手术名称：开腹阑尾切除术
-        手术经过：术中改行腹腔镜下阑尾切除术并完成。原拟行腹腔镜探查取消。
-        输出 JSON：
+        输入：手术名称：开腹阑尾切除术\n手术经过：术中改行腹腔镜下阑尾切除术并完成。原拟行腹腔镜探查取消。
+        输出：
         {
           "operations": [
-            {
-              "draftId": "op-0001",
-              "actionRaw": "切除术",
-              "actionNormalized": "Appendectomy",
-              "targetRaw": "阑尾",
-              "targetNormalized": "Appendix",
-              "anatomicalSite": "阑尾",
-              "subsite": null,
-              "laterality": "NotApplicable",
-              "anatomicalLayer": null,
-              "approach": "开腹",
-              "extent": null,
-              "deviceOrMaterial": [],
-              "executionStatus": "Superseded",
-              "independence": "Independent",
-              "temporalScope": "CurrentProcedure",
-              "extractionConfidence": 0.9,
-              "sourceTitleText": "开腹阑尾切除术",
-              "reviewFlags": [],
-              "evidences": [
-                { "field": "action", "quote": "开腹阑尾切除术", "sourceSection": "手术名称", "evidenceRole": "PlannedOnly", "anchorBefore": null, "anchorAfter": null }
-              ]
-            },
-            {
-              "draftId": "op-0002",
-              "actionRaw": "切除术",
-              "actionNormalized": "Appendectomy",
-              "targetRaw": "阑尾",
-              "targetNormalized": "Appendix",
-              "anatomicalSite": "阑尾",
-              "subsite": null,
-              "laterality": "NotApplicable",
-              "anatomicalLayer": null,
-              "approach": "腹腔镜",
-              "extent": null,
-              "deviceOrMaterial": [],
-              "executionStatus": "Performed",
-              "independence": "Independent",
-              "temporalScope": "CurrentProcedure",
-              "extractionConfidence": 0.95,
-              "sourceTitleText": null,
-              "reviewFlags": [],
-              "evidences": [
-                { "field": "action", "quote": "术中改行腹腔镜下阑尾切除术并完成", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }
-              ]
-            },
-            {
-              "draftId": "op-0003",
-              "actionRaw": "探查",
-              "actionNormalized": "Exploration",
-              "targetRaw": "腹腔",
-              "targetNormalized": "Abdomen",
-              "anatomicalSite": null,
-              "subsite": null,
-              "laterality": "NotApplicable",
-              "anatomicalLayer": null,
-              "approach": "腹腔镜",
-              "extent": null,
-              "deviceOrMaterial": [],
-              "executionStatus": "NotPerformed",
-              "independence": "Independent",
-              "temporalScope": "PreoperativePlan",
-              "extractionConfidence": 0.9,
-              "sourceTitleText": null,
-              "reviewFlags": [],
-              "evidences": [
-                { "field": "action", "quote": "原拟行腹腔镜探查取消", "sourceSection": "手术经过", "evidenceRole": "PlannedOnly", "anchorBefore": null, "anchorAfter": null }
-              ]
-            }
+            { "draftId": "op-0001", "actionRaw": "切除术", "actionNormalized": "Appendectomy", "targetRaw": "阑尾", "targetNormalized": "Appendix", "anatomicalSite": "阑尾", "subsite": null, "laterality": "NotApplicable", "anatomicalLayer": null, "approach": "开腹", "extent": null, "deviceOrMaterial": [], "executionStatus": "Superseded", "independence": "Independent", "temporalScope": "CurrentProcedure", "extractionConfidence": 0.9, "sourceTitleText": "开腹阑尾切除术", "reviewFlags": [], "evidences": [{ "field": "action", "quote": "开腹阑尾切除术", "sourceSection": "手术名称", "evidenceRole": "PlannedOnly", "anchorBefore": null, "anchorAfter": null }] },
+            { "draftId": "op-0002", "actionRaw": "切除术", "actionNormalized": "Appendectomy", "targetRaw": "阑尾", "targetNormalized": "Appendix", "anatomicalSite": "阑尾", "subsite": null, "laterality": "NotApplicable", "anatomicalLayer": null, "approach": "腹腔镜", "extent": null, "deviceOrMaterial": [], "executionStatus": "Performed", "independence": "Independent", "temporalScope": "CurrentProcedure", "extractionConfidence": 0.95, "sourceTitleText": null, "reviewFlags": [], "evidences": [{ "field": "action", "quote": "术中改行腹腔镜下阑尾切除术并完成", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }] },
+            { "draftId": "op-0003", "actionRaw": "探查", "actionNormalized": "Exploration", "targetRaw": "腹腔", "targetNormalized": "Abdomen", "anatomicalSite": null, "subsite": null, "laterality": "NotApplicable", "anatomicalLayer": null, "approach": "腹腔镜", "extent": null, "deviceOrMaterial": [], "executionStatus": "NotPerformed", "independence": "Independent", "temporalScope": "PreoperativePlan", "extractionConfidence": 0.9, "sourceTitleText": null, "reviewFlags": [], "evidences": [{ "field": "action", "quote": "原拟行腹腔镜探查取消", "sourceSection": "手术经过", "evidenceRole": "PlannedOnly", "anchorBefore": null, "anchorAfter": null }] }
           ],
-          "relations": [
-            { "fromDraftId": "op-0001", "toDraftId": "op-0002", "relationType": "SupersededBy", "confidence": 0.95 }
-          ]
+          "relations": [{ "fromDraftId": "op-0001", "toDraftId": "op-0002", "relationType": "SupersededBy", "confidence": 0.95 }]
         }
         """;
 

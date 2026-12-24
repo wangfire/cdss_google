@@ -105,6 +105,7 @@ public sealed class OpenAiCompatibleModelClient : IPrivateModelClient, IDisposab
             {
                 ["model"] = _options.Model,
                 ["temperature"] = request.Temperature,
+                ["max_tokens"] = 4096,
                 ["stream"] = false,
                 ["messages"] = new object[]
                 {
@@ -112,6 +113,9 @@ public sealed class OpenAiCompatibleModelClient : IPrivateModelClient, IDisposab
                     new { role = "user", content = request.UserPrompt }
                 }
             };
+            // Ollama 本地端点启用 30m 权重热保活，避免闲置几分钟卸载模型导致长文冷重载超时
+            if (targetUri.Port == 11434)
+                payload["keep_alive"] = "30m";
             if (request.JsonSchema.HasValue && !string.IsNullOrWhiteSpace(request.JsonSchemaName))
             {
                 payload["response_format"] = new

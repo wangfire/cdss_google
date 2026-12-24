@@ -664,7 +664,7 @@ public sealed class Cm3IndexTreeTraverser
         out IReadOnlyList<string> supportingEvidenceIds)
     {
         supportingEvidenceIds = Array.Empty<string>();
-        if (profile.CoPerformedSessionFacts.Count == 0 || cleanZh.Length < 3) return false;
+        if (cleanZh.Length < 3) return false;
 
         string? companionReq = null;
         if (cleanZh.StartsWith("同时伴", StringComparison.Ordinal)) companionReq = cleanZh[3..].Trim();
@@ -674,31 +674,63 @@ public sealed class Cm3IndexTreeTraverser
         if (string.IsNullOrWhiteSpace(companionReq) || companionReq.Length < 2) return false;
         var reqStem = TrimZhFunctionalSuffix(companionReq);
 
+        // 1. 检查同一场次其他已实施伴随手术（如 阑尾粘连松解 + 伴阑尾切除术 -> 47.01）
         foreach (var coFact in profile.CoPerformedSessionFacts)
         {
-            var coAction = TrimZhFunctionalSuffix(coFact.Action.Raw ?? string.Empty);
-            var coTarget = TrimZhFunctionalSuffix(coFact.Target?.Raw ?? coFact.AnatomicalSite ?? string.Empty);
-            var coTitle = TrimZhFunctionalSuffix(coFact.SourceTitleText ?? string.Empty);
-            var combined = (!string.IsNullOrEmpty(coTarget) && !string.IsNullOrEmpty(coAction))
-                ? coTarget + coAction
-                : string.Empty;
-
-            var matched =
-                (!string.IsNullOrEmpty(coTitle) && (coTitle.Contains(reqStem, StringComparison.OrdinalIgnoreCase) || reqStem.Contains(coTitle, StringComparison.OrdinalIgnoreCase))) ||
-                (!string.IsNullOrEmpty(combined) && (combined.Contains(reqStem, StringComparison.OrdinalIgnoreCase) || reqStem.Contains(combined, StringComparison.OrdinalIgnoreCase))) ||
-                (!string.IsNullOrEmpty(coTarget) && !string.IsNullOrEmpty(coAction) &&
-                 reqStem.Contains(coTarget, StringComparison.OrdinalIgnoreCase) &&
-                 reqStem.Contains(coAction, StringComparison.OrdinalIgnoreCase));
-
-            if (matched)
-            {
-                supportingEvidenceIds = coFact.EvidenceIds.Count > 0
-                    ? coFact.EvidenceIds
-                    : [$"co:{coFact.FactId}"];
+            if (FactSatisfiesCompanionRequirement(coFact, reqStem, out supportingEvidenceIds))
                 return true;
-            }
         }
 
+        // 2. 检查当前事实自身是否为联合多器官术式（如 “双输卵管、卵巢切除术” 进入卵巢切除术后自动满足 “伴输卵管切除术” -> 65.61）
+        if (profile.CurrentFact is not null &&
+            FactSatisfiesCompanionRequirement(profile.CurrentFact, reqStem, out supportingEvidenceIds))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool FactSatisfiesCompanionRequirement(
+        Cm3OperationFact candidateFact,
+        string reqStem,
+        out IReadOnlyList<string> supportingEvidenceIds)
+    {
+        supportingEvidenceIds = Array.Empty<string>();
+        var coAction = TrimZhFunctionalSuffix(candidateFact.Action.Raw ?? string.Empty);
+        var coTarget = TrimZhFunctionalSuffix(candidateFact.Target?.Raw ?? candidateFact.AnatomicalSite ?? string.Empty);
+        var coTitle = TrimZhFunctionalSuffix(candidateFact.SourceTitleText ?? string.Empty);
+        var combined = (!string.IsNullOrEmpty(coTarget) && !string.IsNullOrEmpty(coAction))
+            ? coTarget + coAction
+            : string.Empty;
+
+        var matched =
+            (!string.IsNullOrEmpty(coTitle) && (coTitle.Contains(reqStem, StringComparison.OrdinalIgnoreCase) || reqStem.Contains(coTitle, StringComparison.OrdinalIgnoreCase))) ||
+            (!string.IsNullOrEmpty(combined) && (combined.Contains(reqStem, StringComparison.OrdinalIgnoreCase) || reqStem.Contains(combined, StringComparison.OrdinalIgnoreCase))) ||
+            (!string.IsNullOrEmpty(coTarget) && !string.IsNullOrEmpty(coAction) &&
+             reqStem.Contains(coTarget, StringComparison.OrdinalIgnoreCase) &&
+             reqStem.Contains(coAction, StringComparison.OrdinalIgnoreCase));
+
+        // 联合器官拆分匹配（如 coTarget="双输卵管、卵巢" + coAction="切除"，分别满足 reqStem="输卵管切除" 与 "卵巢切除"）
+        if (!matched && !string.IsNullOrEmpty(coTarget) && !string.IsNullOrEmpty(coAction) &&
+            (coTarget.Contains('、') || coTarget.Contains('，') || coTarget.Contains(',') || coTarget.Contains('和') || coTarget.Contains('及')))
+        {
+            var subTargets = coTarget
+                .Split(['、', '，', ',', '和', '及'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(s => s.TrimStart('双', '左', '右', '单', '侧'))
+                .Where(s => s.Length >= 2);
+            matched = subTargets.Any(st =>
+                reqStem.Contains(st, StringComparison.OrdinalIgnoreCase) &&
+                reqStem.Contains(coAction, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (matched)
+        {
+            supportingEvidenceIds = candidateFact.EvidenceIds.Count > 0
+                ? candidateFact.EvidenceIds
+                : [$"co:{candidateFact.FactId}"];
+            return true;
+        }
         return false;
     }
 
@@ -1070,8 +1102,14 @@ public sealed class Cm3IndexTreeTraverser
             { AddToken("局部", field, isAlias: true); AddToken("local", field, isAlias: true); }
             if (ext.Contains("楔形", StringComparison.Ordinal))
                 AddToken("wedge", field, isAlias: true);
-            if (ext.Contains("根治", StringComparison.Ordinal))
+            if (ext.Contains("根治", StringComparison.Ordinal) ||
+                ext.Contains("次广泛", StringComparison.Ordinal) ||
+                ext.Contains("广泛", StringComparison.Ordinal))
+            {
+                AddToken("根治", field, isAlias: true);
+                AddToken("根治性", field, isAlias: true);
                 AddToken("radical", field, isAlias: true);
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(fact.Extent))
@@ -1113,8 +1151,10 @@ public sealed class Cm3IndexTreeTraverser
             else if (app.Equals("Endoscopic", StringComparison.OrdinalIgnoreCase))
                 AddToken("内镜", "approach", isAlias: true);
 
-            // 通用中文开放式入路（开腹/开胸/开颅/切开）桥接至 CM3 索引标准入路词“开放”
+            // 通用中文开放/经腹式入路（开腹/腹式/经腹/开胸/开颅/切开）桥接至 CM3 索引标准入路词“开放”/“腹的”
             if ((app.Contains("开腹", StringComparison.Ordinal) ||
+                 app.Contains("腹式", StringComparison.Ordinal) ||
+                 app.Contains("经腹", StringComparison.Ordinal) ||
                  app.Contains("开胸", StringComparison.Ordinal) ||
                  app.Contains("开颅", StringComparison.Ordinal) ||
                  app.Contains("切开", StringComparison.Ordinal)) &&
@@ -1124,6 +1164,22 @@ public sealed class Cm3IndexTreeTraverser
             {
                 AddToken("开放", "approach", isAlias: true);
             }
+            if ((app.Contains("腹式", StringComparison.Ordinal) ||
+                 app.Contains("经腹", StringComparison.Ordinal)) &&
+                !app.Contains("腹腔镜", StringComparison.Ordinal))
+            {
+                AddToken("腹的", "approach", isAlias: true);
+                AddToken("abdominal", "approach", isAlias: true);
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(fact.SourceTitleText) &&
+                 (fact.SourceTitleText.Contains("腹式", StringComparison.Ordinal) ||
+                  fact.SourceTitleText.Contains("经腹", StringComparison.Ordinal)) &&
+                 !fact.SourceTitleText.Contains("腹腔镜", StringComparison.Ordinal))
+        {
+            AddToken("腹的", "title", isAlias: true);
+            AddToken("abdominal", "title", isAlias: true);
+            AddToken("开放", "title", isAlias: true);
         }
 
         // 通用解剖同域词桥接（如 “腹腔” ↔ CM3 索引标准解剖修饰词 “腹膜的/腹膜”）
@@ -1164,11 +1220,15 @@ public sealed class Cm3IndexTreeTraverser
 
         return new FactAttributeProfile(
             tokens,
-            coPerformedSessionFacts ?? Array.Empty<Cm3OperationFact>());
+            coPerformedSessionFacts ?? Array.Empty<Cm3OperationFact>(),
+            fact);
     }
 
     private sealed record FactToken(string Text, string Field, IReadOnlyList<string> EvidenceIds, bool IsAlias);
-    private sealed record FactAttributeProfile(List<FactToken> Tokens, IReadOnlyList<Cm3OperationFact> CoPerformedSessionFacts);
+    private sealed record FactAttributeProfile(
+        List<FactToken> Tokens,
+        IReadOnlyList<Cm3OperationFact> CoPerformedSessionFacts,
+        Cm3OperationFact? CurrentFact = null);
 
     private sealed record NodeStepEvaluation(
         bool ConditionSatisfied,

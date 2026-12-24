@@ -846,6 +846,43 @@ public sealed class Cm3V2FactExtractionAndDualEngineTests
         nvMatch.ReviewReasons.Should().Contain(r => r.StartsWith("TitleBodyDiscrepancy:", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task SharedVerbParallelTitleParsing_AndTruncatedRecordWarning_WorkDeterministically()
+    {
+        // 验证：1. 共享动词并列标题 “腹式次广泛全子宫+双输卵管、卵巢切除术+肠粘连松解术” 可完整拆出 3 条术式并匹配 68.69 / 65.61 / 54.59；
+        // 2. 末尾截断文书自动附加 RecordTruncated 复核提醒
+        const string truncatedRecord = """
+            手术名称：腹式次广泛全子宫+双输卵管、卵巢切除术+肠粘连松解术
+            手术经过：下腹正中切口开腹，松解肠管粘连，分离宫旁组织、游离输尿管隧道、切断双侧骶韧带及主韧带，环形切开阴道壁切除子宫及双侧输卵管、卵巢，予盆腔创面止血，用可吸收线连续缝合关闭后腹……
+            """;
+
+        var sessions = Cm3SessionSegmenter.Segment(truncatedRecord);
+        var titleDrafts = Cm3DeterministicFallbackExtractor.ExtractTitleOperationDrafts(
+            truncatedRecord, sessions[0], hasCorroboratingBodyFacts: true);
+
+        titleDrafts.Count.Should().Be(3);
+        var grounder = new Cm3EvidenceGrounder();
+        var grounded = grounder.VerifyInSessions(truncatedRecord, sessions, titleDrafts);
+        grounded.Facts.Count.Should().Be(3);
+
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+        var snap = RealProvider.Value.GetActiveSnapshot();
+        var codes = new List<string>();
+        foreach (var f in grounded.Facts)
+        {
+            var r = await matcher.MatchAsync(new Cm3IndexMatchRequest(f, grounded.Evidences, snap));
+            codes.AddRange(r.Candidates.Select(c => c.CodeExpression));
+        }
+
+        codes.Should().Contain(["68.69", "65.61", "54.59"]);
+
+        // 走完整抽取器（关闭 AI），验证 RecordTruncated 自动标记
+        var extractor = new Cm3OperationFactExtractor();
+        var extRes = await extractor.ExtractAsync(new Cm3ExtractionRequest(truncatedRecord, "REC-TRUNC", AllowAiAssist: false));
+        extRes.Facts.SelectMany(f => f.ReviewFlags)
+            .Should().Contain(flag => flag.StartsWith("RecordTruncated:", StringComparison.Ordinal));
+    }
+
     private static Cm3OperationDraft MakeSingleQuoteDraft(
         string draftId, string sessionId, string action, string quote, string? anchorBefore) =>
         new(

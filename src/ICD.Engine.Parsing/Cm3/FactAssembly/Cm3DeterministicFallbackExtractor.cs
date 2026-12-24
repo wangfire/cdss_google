@@ -12,7 +12,7 @@ namespace ICD.Engine.Parsing.Cm3.FactAssembly;
 public static class Cm3DeterministicFallbackExtractor
 {
     private static readonly Regex ClauseSplitRegex = new(@"[。；;！!\r\n]+", RegexOptions.CultureInvariant);
-    private static readonly Regex TitleItemSplitRegex = new(@"[、+＋/，,\r\n]+", RegexOptions.CultureInvariant);
+    private static readonly Regex TitleItemSplitRegex = new(@"[+＋/\r\n]+", RegexOptions.CultureInvariant);
     private static readonly Regex InlineTitleHeadingRegex = new(
         @"(?:^|[\r\n\s\u3000])(?:手术名称|已行手术|实施手术|手术方式)[ \t\u3000]*[：:][ \t\u3000]*(?<val>[^\r\n]+)",
         RegexOptions.CultureInvariant);
@@ -45,15 +45,15 @@ public static class Cm3DeterministicFallbackExtractor
         RegexOptions.CultureInvariant);
 
     private static readonly Regex ApproachRegex = new(
-        @"(?<approach>腹腔镜下|胸腔镜下|关节镜下|宫腔镜下|内镜下|腹腔镜|胸腔镜|关节镜|宫腔镜|内镜|经皮|开放式|开放性|开腹|开胸|机器人辅助)",
+        @"(?<approach>腹腔镜下|胸腔镜下|关节镜下|宫腔镜下|内镜下|腹腔镜|胸腔镜|关节镜|宫腔镜|内镜|经皮|开放式|开放性|开腹|腹式|经腹|开胸|开颅|机器人辅助)",
         RegexOptions.CultureInvariant);
 
     private static readonly Regex ExtentRegex = new(
-        @"(?<extent>次全|大部|部分|全部|完全|局部|广泛|节段性|楔形)",
+        @"(?<extent>次广泛|改良根治|根治性|根治|次全|大部|部分|全部|完全|局部|广泛|节段性|楔形)",
         RegexOptions.CultureInvariant);
 
     private static readonly Regex OrganTargetRegex = new(
-        @"(?<target>胆囊|甲状腺|乳腺|乳房|阑尾|子宫|卵巢|输卵管|膀胱|肾脏|肾|肝脏|肝|脾脏|脾|胃窦|胃|结肠|直肠|小肠|肠|肺叶|肺|血肿|粘连|骨折|韧带|肌腱|腱|神经|动脉|静脉|淋巴结|皮肤|皮下组织|筋膜|肌肉)",
+        @"(?<target>输卵管[、,，和及]?卵巢|双侧?附件|附件|胆囊|甲状腺|乳腺|乳房|阑尾|子宫|卵巢|输卵管|膀胱|肾脏|肾|肝脏|肝|脾脏|脾|胃窦|胃|结肠|直肠|小肠|肠|肺叶|肺|血肿|粘连|骨折|韧带|肌腱|腱|神经|动脉|静脉|淋巴结|皮肤|皮下组织|筋膜|肌肉)",
         RegexOptions.CultureInvariant);
 
     public static IReadOnlyList<Cm3OperationDraft> ExtractDrafts(
@@ -189,20 +189,49 @@ public static class Cm3DeterministicFallbackExtractor
 
         foreach (var (sectionName, titleBody) in titleSegments)
         {
-            foreach (var piece in TitleItemSplitRegex.Split(titleBody))
+            var rawPieces = TitleItemSplitRegex.Split(titleBody)
+                .Select(p => p.Trim())
+                .Where(p => p.Length >= 2)
+                .ToArray();
+
+            for (var i = 0; i < rawPieces.Length; i++)
             {
-                var item = piece.Trim();
+                var item = rawPieces[i];
                 if (item.Length < 3 || !seenItems.Add(item)) continue;
+
                 var actMatch = ActionVerbRegex.Match(item);
-                if (!actMatch.Success) continue;
+                string? actionRaw = actMatch.Success ? actMatch.Groups["action"].Value : null;
+                var evidenceQuote = item;
+
+                // 纯通用中文“共享动词并列标题”支持（例如 “腹式次广泛全子宫+双输卵管、卵巢切除术”）：
+                // 若前项不含独立动词而紧邻后项含动作动词，则继承共享动词，并把原文证据扩展为包含前后项的原文片段通过反查校验
+                if (actionRaw is null)
+                {
+                    for (var j = i + 1; j < rawPieces.Length; j++)
+                    {
+                        var nextAct = ActionVerbRegex.Match(rawPieces[j]);
+                        if (nextAct.Success)
+                        {
+                            actionRaw = nextAct.Groups["action"].Value;
+                            var startIdx = titleBody.IndexOf(item, StringComparison.Ordinal);
+                            var endIdx = titleBody.IndexOf(rawPieces[j], Math.Max(0, startIdx), StringComparison.Ordinal);
+                            if (startIdx >= 0 && endIdx >= startIdx)
+                                evidenceQuote = titleBody.Substring(startIdx, (endIdx + rawPieces[j].Length) - startIdx);
+                            break;
+                        }
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(actionRaw)) continue;
 
                 var target = ExtractTarget(item);
-                var approach = ExtractApproach(item);
+                // 优先从当前项提取入路；若并列组合中仅首项写了全局入路（如 “腹式...+双输卵管、卵巢切除术”），后项可继承该场次标题入路
+                var approach = ExtractApproach(item) ?? (i > 0 ? ExtractApproach(rawPieces[0]) : null);
                 var extent = ExtractExtent(item);
                 var laterality = ExtractLaterality(item);
                 var evDrafts = new List<Cm3EvidenceDraft>
                 {
-                    new("action", item, sectionName,
+                    new("action", evidenceQuote, sectionName,
                         hasCorroboratingBodyFacts ? Cm3EvidenceRole.DirectExecution : Cm3EvidenceRole.ContextOnly),
                     new("title", item, sectionName, Cm3EvidenceRole.ContextOnly)
                 };
@@ -210,7 +239,7 @@ public static class Cm3DeterministicFallbackExtractor
                 drafts.Add(new Cm3OperationDraft(
                     DraftId: $"{session.SessionId}-title-{++seq:D3}",
                     SessionId: session.SessionId,
-                    Action: new(actMatch.Groups["action"].Value),
+                    Action: new(actionRaw),
                     Target: target is null ? null : new(target),
                     AnatomicalSite: target,
                     Subsite: null,
@@ -271,7 +300,9 @@ public static class Cm3DeterministicFallbackExtractor
 
     private static Cm3Laterality ExtractLaterality(string text)
     {
-        if (text.Contains("双侧", StringComparison.Ordinal) || text.Contains("两侧", StringComparison.Ordinal))
+        if (text.Contains("双侧", StringComparison.Ordinal) ||
+            text.Contains("两侧", StringComparison.Ordinal) ||
+            Regex.IsMatch(text, @"双(?:输卵管|卵巢|附件|肺|肾|乳|甲状腺|侧)"))
             return Cm3Laterality.Bilateral;
         var hasLeft = text.Contains('左');
         var hasRight = text.Contains('右');

@@ -93,11 +93,12 @@ public sealed class Cm3LeadTermRecaller
             TryAddTermHits(fact.SourceTitleText, Cm3MatchSourceKind.DirectEvidence, EvidenceFor("title", "action"), 1.0, idx, snapshot, entries);
         }
 
-        // 组合动作+对象（如 "胆囊" + "切除术" -> "胆囊切除术"；兼容带侧别前缀的靶器官及带范围前缀的动作词）
+        // 组合动作+对象（如 "胆囊" + "切除术" -> "胆囊切除术"；兼容带侧别前缀、联合顿号靶器官及带范围前缀的动作词）
         var actionRaw = fact.Action.Raw?.Trim() ?? string.Empty;
         var targetRaw = fact.Target?.Raw?.Trim() ?? fact.AnatomicalSite?.Trim() ?? string.Empty;
         var strippedAction = StripExtentActionPrefix(actionRaw);
         var strippedTarget = StripLateralityPrefix(targetRaw);
+        var compactTarget = CompactJoinedAnatomy(strippedTarget);
 
         if (!string.IsNullOrEmpty(actionRaw) && !string.IsNullOrEmpty(targetRaw))
         {
@@ -106,7 +107,7 @@ public sealed class Cm3LeadTermRecaller
                 .Where(s => !string.IsNullOrEmpty(s))
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
-            var targetVariants = new[] { targetRaw, strippedTarget }
+            var targetVariants = new[] { targetRaw, strippedTarget, compactTarget }
                 .Where(s => !string.IsNullOrEmpty(s))
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
@@ -624,7 +625,21 @@ public sealed class Cm3LeadTermRecaller
             if (target.StartsWith(prefix, StringComparison.Ordinal) && target.Length > prefix.Length)
                 return target[prefix.Length..].Trim();
         }
+        // 兼容临床简称单字前导侧别（如 “双输卵管、卵巢” -> “输卵管、卵巢”、“双附件” -> “附件”）
+        if (target.Length >= 3 && target[0] is '双' or '左' or '右')
+            return target[1..].Trim();
         return target;
+    }
+
+    private static string CompactJoinedAnatomy(string target)
+    {
+        if (string.IsNullOrWhiteSpace(target)) return string.Empty;
+        return target.Replace("、", string.Empty, StringComparison.Ordinal)
+            .Replace("，", string.Empty, StringComparison.Ordinal)
+            .Replace(",", string.Empty, StringComparison.Ordinal)
+            .Replace("及", string.Empty, StringComparison.Ordinal)
+            .Replace("和", string.Empty, StringComparison.Ordinal)
+            .Trim();
     }
 
     private static string StripExtentActionPrefix(string action)

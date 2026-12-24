@@ -1189,4 +1189,128 @@ public sealed class Cm3V2IndexMatcherTests
         nvRes.Candidates.Should().BeEmpty();
         nvRes.ReviewReasons.Should().Contain(r => r.StartsWith("TitleBodyDiscrepancy:", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public async Task RealWorkbook_AbdominalModifiedRadicalHysterectomy_BSO_Enterolysis_Hits6869_6561_5459_And6589Review()
+    {
+        var snapshot = RealSnapshot.Value;
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+
+        // 1. 腹式次广泛全子宫切除术 -> 精准唯一命中 68.69（子宫切除术 NOS -> 腹的 -> 根治性（改良）（沃特海姆）），排除 68.39 / 68.49
+        var hystFact = new Cm3OperationFact(
+            FactId: "op-hyst",
+            SessionId: "s-gyn-1",
+            Action: new("切除术", "Hysterectomy"),
+            Target: new("子宫", "Uterus"),
+            AnatomicalSite: "子宫",
+            Subsite: null,
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: "腹式",
+            Extent: "次广泛",
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-g1"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>(),
+            SourceTitleText: "腹式次广泛全子宫切除术");
+
+        var hystRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            hystFact,
+            [VerifiedEvidence("ev-g1", "op-hyst", "action", "腹式次广泛全子宫切除术")],
+            snapshot));
+
+        hystRes.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", hystRes.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}]");
+        hystRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "68.69");
+        hystRes.Candidates.Select(c => c.CodeExpression).Should().NotContain(["68.39", "68.49"]);
+
+        // 2. 双输卵管、卵巢切除术（开腹） -> 精准唯一命中 65.61（输卵管卵巢切除术 -> 双侧（同期手术）），排除单侧 65.39 与腹腔镜 65.63
+        var bsoFact = new Cm3OperationFact(
+            FactId: "op-bso",
+            SessionId: "s-gyn-1",
+            Action: new("切除术", "Salpingo-oophorectomy"),
+            Target: new("双输卵管、卵巢", "Fallopian tube and ovary"),
+            AnatomicalSite: "双输卵管、卵巢",
+            Subsite: null,
+            Laterality: Cm3Laterality.Bilateral,
+            AnatomicalLayer: null,
+            Approach: "开腹",
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-g2"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>(),
+            SourceTitleText: "双输卵管、卵巢切除术");
+
+        var bsoRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            bsoFact,
+            [VerifiedEvidence("ev-g2", "op-bso", "action", "双输卵管、卵巢切除术")],
+            snapshot,
+            CoPerformedSessionFacts: [hystFact]));
+
+        bsoRes.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", bsoRes.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}]");
+        bsoRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "65.61");
+        bsoRes.Candidates.Select(c => c.CodeExpression).Should().NotContain(["65.39", "65.63"]);
+
+        // 3. 肠粘连松解术（开腹） -> 精准唯一命中 54.59（排除腹腔镜 54.51）
+        var enterolysisFact = new Cm3OperationFact(
+            FactId: "op-ent",
+            SessionId: "s-gyn-1",
+            Action: new("粘连松解术", "Lysis of adhesions"),
+            Target: new("肠", "Intestine"),
+            AnatomicalSite: "肠管",
+            Subsite: null,
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: "开腹",
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-g3"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>(),
+            SourceTitleText: "肠粘连松解术");
+
+        var entRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            enterolysisFact,
+            [VerifiedEvidence("ev-g3", "op-ent", "action", "肠粘连松解术")],
+            snapshot,
+            CoPerformedSessionFacts: [hystFact, bsoFact]));
+
+        entRes.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", entRes.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}]");
+        entRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "54.59");
+
+        // 4. 输卵管、卵巢粘连松解（AuxiliaryStep）-> 命中 65.89 且强制 ReviewRequired 待核实独立性
+        var adnexaLysisFact = enterolysisFact with
+        {
+            FactId = "op-adn-lys",
+            Target = new("输卵管、卵巢", "Tubo-ovarian"),
+            AnatomicalSite = "双侧输卵管、卵巢",
+            Independence = Cm3Independence.AuxiliaryStep,
+            SourceTitleText = null,
+            EvidenceIds = ["ev-g4"]
+        };
+        var adnRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            adnexaLysisFact,
+            [VerifiedEvidence("ev-g4", "op-adn-lys", "action", "松解双侧输卵管、卵巢与侧腹膜粘连")],
+            snapshot,
+            CoPerformedSessionFacts: [hystFact, bsoFact]));
+
+        adnRes.Status.Should().Be(Cm3MatchStatus.ReviewRequired,
+            $"candidates=[{string.Join(", ", adnRes.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}]");
+        adnRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "65.89");
+    }
 }

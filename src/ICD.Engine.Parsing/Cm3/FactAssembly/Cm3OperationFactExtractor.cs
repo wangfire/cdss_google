@@ -144,8 +144,9 @@ public sealed class Cm3OperationFactExtractor : ICm3OperationFactExtractor
                             }
                         }
 
-                        // 确定性同场文书术式冲突检测 + 区域淋巴结解剖防漏抽兜底（纯通用，绝不针对单一病例硬编码）
+                        // 确定性同场文书术式冲突检测 + 截断检测 + 区域淋巴结解剖防漏抽兜底（纯通用，绝不针对单一病例硬编码）
                         AnnotateSameSessionProcedureConflicts(sessionSlice, attachedFacts);
+                        AnnotateTruncatedRecordWarning(sessionSlice, attachedFacts);
                         TryRecoverOmittedRegionalLymphNodeStep(recordText, session, sessionSlice, attachedFacts, sessionEvidences);
 
                         allFacts.AddRange(attachedFacts);
@@ -171,7 +172,10 @@ public sealed class Cm3OperationFactExtractor : ICm3OperationFactExtractor
             // 确定性基础抽取（AI 未启用或降级兜底）
             var fallbackDrafts = Cm3DeterministicFallbackExtractor.ExtractDrafts(recordText, session);
             var fallbackGrounded = _grounder.VerifyInSessions(recordText, [session], fallbackDrafts);
-            allFacts.AddRange(fallbackGrounded.Facts);
+            var fallbackFacts = fallbackGrounded.Facts.ToList();
+            AnnotateSameSessionProcedureConflicts(sessionSlice, fallbackFacts);
+            AnnotateTruncatedRecordWarning(sessionSlice, fallbackFacts);
+            allFacts.AddRange(fallbackFacts);
             allEvidences.AddRange(fallbackGrounded.Evidences);
             totalRejected += fallbackGrounded.RejectedUnverifiedQuoteCount;
             if (fallbackDrafts.Count > 0)
@@ -191,6 +195,40 @@ public sealed class Cm3OperationFactExtractor : ICm3OperationFactExtractor
             RejectedUnverifiedQuoteCount: totalRejected,
             AiDegraded: aiDegraded,
             DegradeReason: degradeReason);
+    }
+
+    /// <summary>
+    /// 纯通用文书末尾截断检测：若记录末尾以省略号结尾，或长文正文在半句残字处突然截断（无句末标点），
+    /// 自动附加 RecordTruncated 复核标记提醒编码员核实完整文书，避免遗漏后续操作。
+    /// </summary>
+    private static void AnnotateTruncatedRecordWarning(string sessionSlice, List<Cm3OperationFact> facts)
+    {
+        if (facts.Count == 0 || string.IsNullOrWhiteSpace(sessionSlice)) return;
+        var trimmed = sessionSlice.TrimEnd();
+        if (trimmed.Length < 40) return;
+
+        var endsWithEllipsis = trimmed.EndsWith("…", StringComparison.Ordinal) ||
+                               trimmed.EndsWith("...", StringComparison.Ordinal) ||
+                               trimmed.EndsWith("……", StringComparison.Ordinal);
+
+        var lastChar = trimmed[^1];
+        var hasTerminalPunctuation = lastChar is '。' or '！' or '？' or '；' or '.' or '!' or '?' or ';' or ')' or '）' or '”' or '"' or '》';
+        var looksMidSentenceCut = trimmed.Length >= 150 && !hasTerminalPunctuation &&
+                                  lastChar >= '\u4e00' && lastChar <= '\u9fff';
+
+        if (!endsWithEllipsis && !looksMidSentenceCut) return;
+
+        const string truncFlag = "RecordTruncated:手术记录末尾疑似截断，请核实后续步骤与完整文书后再终审编码";
+        var annotatedAny = false;
+        for (var i = 0; i < facts.Count; i++)
+        {
+            if (facts[i].Independence != Cm3Independence.Independent) continue;
+            if (!facts[i].ReviewFlags.Contains(truncFlag, StringComparer.Ordinal))
+                facts[i] = facts[i] with { ReviewFlags = facts[i].ReviewFlags.Append(truncFlag).ToArray() };
+            annotatedAny = true;
+        }
+        if (!annotatedAny && !facts[0].ReviewFlags.Contains(truncFlag, StringComparer.Ordinal))
+            facts[0] = facts[0] with { ReviewFlags = facts[0].ReviewFlags.Append(truncFlag).ToArray() };
     }
 
     private static readonly Regex RegionalLymphDissectionCueRegex = new(

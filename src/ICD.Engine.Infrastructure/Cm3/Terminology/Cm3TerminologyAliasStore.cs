@@ -80,6 +80,10 @@ public sealed class Cm3TerminologyAliasStore : ICm3TerminologyAliasStore
             new("CM3-ACT-022", 1, "清扫术", "切除术", "Excision", "ActionAlias", "ICD9CM3IndexProvenance", "IDX-8761-9386", "2026-V1"),
             new("CM3-ACT-023", 1, "淋巴结清扫", "切除术", "Excision", "ProcedureAlias", "ICD9CM3IndexProvenance", "IDX-8761-9386", "2026-V1"),
             new("CM3-ACT-024", 1, "解剖", "切除术", "Excision", "ActionAlias", "ICD9CM3IndexProvenance", "IDX-8761-9386", "2026-V1"),
+            new("CM3-ACT-025", 1, "附件切除术", "输卵管卵巢切除术", "Salpingo-oophorectomy", "ProcedureAlias", "ICD9CM3IndexProvenance", "IDX-13631", "2026-V1"),
+            new("CM3-ACT-026", 1, "双附件切除术", "输卵管卵巢切除术", "Salpingo-oophorectomy", "ProcedureAlias", "ICD9CM3IndexProvenance", "IDX-13631", "2026-V1"),
+            new("CM3-ACT-027", 1, "粘连松解术", "松解术", "Lysis", "ActionAlias", "ICD9CM3IndexProvenance", "IDX-13995", "2026-V1"),
+            new("CM3-ACT-028", 1, "粘连松解", "松解术", "Lysis", "ActionAlias", "ICD9CM3IndexProvenance", "IDX-13995", "2026-V1"),
 
             // 通用临床解剖亚部位 → CM3 索引标准上位词证（仅用于树路径匹配，标注 ApprovedAlias）
             new("CM3-ANA-001", 1, "颞叶", "脑", "brain", "AnatomyParentAlias", "TerminologiaAnatomica", "TA-CEREBRUM", "2026-V1"),
@@ -103,6 +107,9 @@ public sealed class Cm3TerminologyAliasStore : ICm3TerminologyAliasStore
             new("CM3-ANA-019", 1, "肿块", "病损", "lesion", "AnatomyParentAlias", "ICD9CM3IndexProvenance", "IDX-8789", "2026-V1"),
             new("CM3-ANA-020", 1, "病灶", "病损", "lesion", "AnatomyParentAlias", "ICD9CM3IndexProvenance", "IDX-8789", "2026-V1"),
             new("CM3-ANA-021", 1, "保乳", "病损", "lesion", "AnatomyParentAlias", "ICD9CM3IndexProvenance", "IDX-8789-9005", "2026-V1"),
+            new("CM3-ANA-022", 1, "输卵管、卵巢", "输卵管卵巢", "tubo-ovarian", "AnatomyParentAlias", "TerminologiaAnatomica", "TA-ADNEXA", "2026-V1"),
+            new("CM3-ANA-023", 1, "双附件", "输卵管卵巢", "tubo-ovarian", "AnatomyParentAlias", "TerminologiaAnatomica", "TA-ADNEXA", "2026-V1"),
+            new("CM3-ANA-024", 1, "附件", "输卵管卵巢", "tubo-ovarian", "AnatomyParentAlias", "TerminologiaAnatomica", "TA-ADNEXA", "2026-V1"),
 
             // 通用植入器械/耗材同义词证（仅用于匹配器械/材料节点）
             new("CM3-DEV-001", 1, "接骨板", "金属板", "plate", "DeviceAlias", "ICD9CM3IndexProvenance", "IDX-1458", "2026-V1"),

@@ -272,6 +272,16 @@ public static class Cm3ResultGrader
                     break;
                 }
 
+                // 规则 1c：完整覆盖联合多器官与伴随/侧别限定的专业路径（如 输卵管卵巢切除术->双侧 / 输卵管切除术->伴卵巢切除术 65.61）
+                // 严格支配仅命中单个器官、漏消费伴随器官与侧别的 2 层泛根路径（如 切除术->输卵管 69.19）
+                if (!string.Equals(other.CodeAssessment.CodeExpression, candidate.CodeAssessment.CodeExpression, StringComparison.Ordinal) &&
+                    other.CodeAssessment.IsApprovedForExactMatch &&
+                    IsCombinedOrganPathDominatingSingleOrganStub(candidate.PathEvidence, other.PathEvidence))
+                {
+                    dominated = true;
+                    break;
+                }
+
                 // 规则 2：单一事实内已验证证据集合严格真超集支配（且支配方无缺失、码已核准、编码不同）
                 // 注意：同码异路不抑制（保留全路径）；证据集相等或互不包含的互斥码绝不抑制（保留 MultiCandidate）
                 if (!string.Equals(other.CodeAssessment.CodeExpression, candidate.CodeAssessment.CodeExpression, StringComparison.Ordinal) &&
@@ -316,6 +326,29 @@ public static class Cm3ResultGrader
         var gLeaf = NormalizeModifierStem(genericCand.FullIndexPath[^1]);
         var sLeaf = NormalizeModifierStem(specializedOther.FullIndexPath[^1]);
         return gLeaf.Length >= 2 && string.Equals(gLeaf, sLeaf, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsCombinedOrganPathDominatingSingleOrganStub(Cm3PathEvidence stubCand, Cm3PathEvidence combinedOther)
+    {
+        // 仅当 candidate 是 2 层无转引的泛动词+单器官粗路径（如 切除术->输卵管）
+        if (stubCand.FullIndexPath.Count != 2 || stubCand.ReferralEdges.Count > 0) return false;
+        var stubOrgan = NormalizeModifierStem(stubCand.FullIndexPath[1]);
+        if (stubOrgan.Length < 2) return false;
+
+        // 要求 other 路径完整包含该器官名，且在路径文本中严格多出了伴随/联合结构或侧别限定（如 伴XXX / 双侧 / 输卵管卵巢）
+        var otherJoined = string.Join(" ", combinedOther.FullIndexPath);
+        if (!otherJoined.Contains(stubOrgan, StringComparison.Ordinal)) return false;
+
+        var stubJoined = string.Join(" ", stubCand.FullIndexPath);
+        var otherHasCompanionOrBilateral =
+            (otherJoined.Contains("伴", StringComparison.Ordinal) && !stubJoined.Contains("伴", StringComparison.Ordinal)) ||
+            (otherJoined.Contains("双侧", StringComparison.Ordinal) && !stubJoined.Contains("双侧", StringComparison.Ordinal));
+        var otherHasMoreDepthOrCombinedLead =
+            combinedOther.FullIndexPath.Count > stubCand.FullIndexPath.Count ||
+            (combinedOther.FullIndexPath[0].Contains(stubOrgan, StringComparison.Ordinal) &&
+             combinedOther.FullIndexPath[0].Length > stubOrgan.Length + 3);
+
+        return otherHasCompanionOrBilateral && otherHasMoreDepthOrCombinedLead;
     }
 
     private static string NormalizeModifierStem(string segment)
