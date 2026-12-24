@@ -13,6 +13,12 @@ public static class Cm3DeterministicFallbackExtractor
 {
     private static readonly Regex ClauseSplitRegex = new(@"[。；;！!\r\n]+", RegexOptions.CultureInvariant);
     private static readonly Regex TitleItemSplitRegex = new(@"[、+＋/，,\r\n]+", RegexOptions.CultureInvariant);
+    private static readonly Regex InlineTitleHeadingRegex = new(
+        @"(?:^|[\r\n\s\u3000])(?:手术名称|已行手术|实施手术|手术方式)[ \t\u3000]*[：:][ \t\u3000]*(?<val>[^\r\n]+)",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex TrailingHeaderFieldRegex = new(
+        @"[\s\u3000]{2,}[^\s\u3000：:]{2,10}[ \t\u3000]*[：:].*\z",
+        RegexOptions.CultureInvariant);
 
     private static readonly Regex ActionVerbRegex = new(
         @"(?<action>活组织检查|切除术|切开术|清除术|清创术|修补术|修复术|重建术|复位术|固定术|松解术|引流术|吻合术|缝合术|置换术|移植术|植入术|探查术|剥脱术|清扫术|活检|切除|切开|切断|清除|清创|修补|修复|重建|复位|固定|松解|引流|吻合|缝合|置换|移植|植入|置入|取出|摘除|探查|穿刺|造瘘|扩张)",
@@ -135,45 +141,93 @@ public static class Cm3DeterministicFallbackExtractor
         // 2. 若正文未抽出任何操作，回退到手术名称栏目提取候选（标注 TitleOnly 提示待复核）
         if (drafts.Count == 0)
         {
-            foreach (var sec in sections.Where(s => s.Kind == Cm3SectionKind.OperationTitle))
+            drafts.AddRange(ExtractTitleOperationDrafts(fullRecordText, session, hasCorroboratingBodyFacts: false));
+        }
+
+        return drafts;
+    }
+
+    /// <summary>
+    /// 从当前场次的结构化「手术名称/已行手术/实施手术/手术方式」栏目提取主手术草稿（支持竖排与横排表头）。
+    /// 仅当同场正文存在佐证操作事实时可作为干净 Independent 主手术补抽，否则标记 TitleOnlyNoBoundBodyEvidence 供人工复核。
+    /// </summary>
+    public static IReadOnlyList<Cm3OperationDraft> ExtractTitleOperationDrafts(
+        string fullRecordText,
+        Cm3SessionSegment session,
+        bool hasCorroboratingBodyFacts)
+    {
+        ArgumentNullException.ThrowIfNull(fullRecordText);
+        ArgumentNullException.ThrowIfNull(session);
+
+        var sections = Cm3SectionRecognizer.Recognize(fullRecordText, session);
+        var titleSegments = new List<(string SectionName, string RawContent)>();
+
+        foreach (var sec in sections.Where(s => s.Kind == Cm3SectionKind.OperationTitle))
+        {
+            var raw = fullRecordText.Substring(sec.ContentStart, sec.ContentLength);
+            var firstLine = raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+            firstLine = TrailingHeaderFieldRegex.Replace(firstLine, string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(firstLine))
+                titleSegments.Add((sec.SectionName, firstLine));
+        }
+
+        // 若表头为横向排版导致行首匹配未命中，在当前场次切片内再做一次行内字段匹配
+        if (titleSegments.Count == 0)
+        {
+            var slice = fullRecordText.Substring(session.Start, session.Length);
+            foreach (Match m in InlineTitleHeadingRegex.Matches(slice))
             {
-                var titleBody = fullRecordText.Substring(sec.ContentStart, sec.ContentLength);
-                foreach (var piece in TitleItemSplitRegex.Split(titleBody))
+                var val = TrailingHeaderFieldRegex.Replace(m.Groups["val"].Value, string.Empty).Trim();
+                if (!string.IsNullOrWhiteSpace(val))
+                    titleSegments.Add(("手术名称", val));
+            }
+        }
+
+        var drafts = new List<Cm3OperationDraft>();
+        var seq = 0;
+        var seenItems = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var (sectionName, titleBody) in titleSegments)
+        {
+            foreach (var piece in TitleItemSplitRegex.Split(titleBody))
+            {
+                var item = piece.Trim();
+                if (item.Length < 3 || !seenItems.Add(item)) continue;
+                var actMatch = ActionVerbRegex.Match(item);
+                if (!actMatch.Success) continue;
+
+                var target = ExtractTarget(item);
+                var approach = ExtractApproach(item);
+                var extent = ExtractExtent(item);
+                var laterality = ExtractLaterality(item);
+                var evDrafts = new List<Cm3EvidenceDraft>
                 {
-                    var item = piece.Trim();
-                    if (item.Length < 3) continue;
-                    var actMatch = ActionVerbRegex.Match(item);
-                    if (!actMatch.Success) continue;
+                    new("action", item, sectionName,
+                        hasCorroboratingBodyFacts ? Cm3EvidenceRole.DirectExecution : Cm3EvidenceRole.ContextOnly),
+                    new("title", item, sectionName, Cm3EvidenceRole.ContextOnly)
+                };
 
-                    var target = ExtractTarget(item);
-                    var approach = ExtractApproach(item);
-                    var extent = ExtractExtent(item);
-                    var evDrafts = new List<Cm3EvidenceDraft>
-                    {
-                        new("action", item, sec.SectionName, Cm3EvidenceRole.ContextOnly),
-                        new("title", item, sec.SectionName, Cm3EvidenceRole.ContextOnly)
-                    };
-
-                    drafts.Add(new Cm3OperationDraft(
-                        DraftId: $"{session.SessionId}-fb-{++draftSeq:D3}",
-                        SessionId: session.SessionId,
-                        Action: new(actMatch.Groups["action"].Value),
-                        Target: target is null ? null : new(target),
-                        AnatomicalSite: target,
-                        Subsite: null,
-                        Laterality: ExtractLaterality(item),
-                        AnatomicalLayer: null,
-                        Approach: approach,
-                        Extent: extent,
-                        DeviceOrMaterial: Array.Empty<string>(),
-                        ExecutionStatus: Cm3ExecutionStatus.Performed,
-                        Independence: Cm3Independence.Uncertain,
-                        TemporalScope: Cm3TemporalScope.CurrentProcedure,
-                        EvidenceDrafts: evDrafts,
-                        ExtractionConfidence: 0.50,
-                        ReviewFlags: ["DeterministicFallbackExtraction", "TitleOnlyNoBoundBodyEvidence"],
-                        SourceTitleText: item));
-                }
+                drafts.Add(new Cm3OperationDraft(
+                    DraftId: $"{session.SessionId}-title-{++seq:D3}",
+                    SessionId: session.SessionId,
+                    Action: new(actMatch.Groups["action"].Value),
+                    Target: target is null ? null : new(target),
+                    AnatomicalSite: target,
+                    Subsite: null,
+                    Laterality: laterality,
+                    AnatomicalLayer: null,
+                    Approach: approach,
+                    Extent: extent,
+                    DeviceOrMaterial: Array.Empty<string>(),
+                    ExecutionStatus: Cm3ExecutionStatus.Performed,
+                    Independence: hasCorroboratingBodyFacts ? Cm3Independence.Independent : Cm3Independence.Uncertain,
+                    TemporalScope: Cm3TemporalScope.CurrentProcedure,
+                    EvidenceDrafts: evDrafts,
+                    ExtractionConfidence: hasCorroboratingBodyFacts ? 0.85 : 0.50,
+                    ReviewFlags: hasCorroboratingBodyFacts
+                        ? Array.Empty<string>()
+                        : ["DeterministicFallbackExtraction", "TitleOnlyNoBoundBodyEvidence"],
+                    SourceTitleText: item));
             }
         }
 

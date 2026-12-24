@@ -253,6 +253,35 @@ public sealed class Cm3EvidenceGrounder : ICm3EvidenceGrounder
                     }
                 }
 
+                // 3b. 当短标题（如“开颅血肿清除术”）未含具体解剖部位时，允许 target/anatomicalSite/subsite 在同一场次的
+                // 「手术经过 / 术中所见」正文内精确字面反查（严格不跨场；正文无该字面仍拒收标 EvidenceUnverified）
+                if (field is "target" or "anatomicalSite" or "subsite")
+                {
+                    foreach (var bodySec in sections.Where(s =>
+                                 s.Kind is Cm3SectionKind.OperationProcedure or Cm3SectionKind.IntraoperativeFindings))
+                    {
+                        if (TryGroundInSpan(originalText, bodySec.ContentStart, bodySec.ContentLength, v,
+                                out var bStart, out var bLen, out var bQuote))
+                        {
+                            var autoEvId = $"ev-{++evSeq:D4}";
+                            draftEvidences.Add(new Cm3OperationEvidence(
+                                EvidenceId: autoEvId,
+                                FactId: factId,
+                                SessionId: session.SessionId,
+                                Field: field,
+                                Quote: bQuote,
+                                Start: bStart,
+                                Length: bLen,
+                                CoordinateUnit: "Utf16CodeUnit",
+                                SourceSection: bodySec.SectionName,
+                                VerificationStatus: Cm3EvidenceVerification.Verified,
+                                EvidenceRole: Cm3EvidenceRole.ContextOnly));
+                            fieldVerification[field] = Cm3EvidenceVerification.Verified;
+                            return true;
+                        }
+                    }
+                }
+
                 // 4. 手术入路（approach）允许在同一场次当前操作之前的前文内精确反查（如前句已“中转开腹”，后句另行活检沿用该入路）；严禁跨场
                 if (string.Equals(field, "approach", StringComparison.OrdinalIgnoreCase) &&
                     latestActionStart.HasValue &&

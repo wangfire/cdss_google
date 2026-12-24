@@ -26,6 +26,7 @@ public sealed class Cm3ReferralGraph
 {
     public string VersionId { get; }
     public FrozenDictionary<int, ImmutableArray<Cm3ReferralEdge>> EdgesBySourceNode { get; }
+    public FrozenDictionary<(int FromNodeId, int EdgeSeq), ImmutableArray<int>> BySiteTargetRootsByEdge { get; }
     public FrozenSet<int> OmitCodeNodeIds { get; }
     public FrozenSet<int> SubcategoryNodeIds { get; }
     public FrozenDictionary<int, ImmutableArray<string>> CodeAlsoNotesByNode { get; }
@@ -37,10 +38,13 @@ public sealed class Cm3ReferralGraph
         FrozenSet<int> omitCodeNodeIds,
         FrozenSet<int> subcategoryNodeIds,
         FrozenDictionary<int, ImmutableArray<string>> codeAlsoNotesByNode,
-        Cm3ReferralGraphSummary summary)
+        Cm3ReferralGraphSummary summary,
+        FrozenDictionary<(int FromNodeId, int EdgeSeq), ImmutableArray<int>>? bySiteTargetRootsByEdge = null)
     {
         VersionId = versionId;
         EdgesBySourceNode = edgesBySourceNode;
+        BySiteTargetRootsByEdge = bySiteTargetRootsByEdge
+            ?? FrozenDictionary<(int FromNodeId, int EdgeSeq), ImmutableArray<int>>.Empty;
         OmitCodeNodeIds = omitCodeNodeIds;
         SubcategoryNodeIds = subcategoryNodeIds;
         CodeAlsoNotesByNode = codeAlsoNotesByNode;
@@ -49,6 +53,10 @@ public sealed class Cm3ReferralGraph
 
     public ImmutableArray<Cm3ReferralEdge> GetEdges(int nodeId) =>
         EdgesBySourceNode.TryGetValue(nodeId, out var edges) ? edges : [];
+
+    /// <summary>获取“见/另见 &lt;主导词&gt;, 按部位”类泛转引对应的目标主导词真实根节点集合（供遍历器携带当前事实解剖部位继续探索）。</summary>
+    public bool TryGetBySiteTargetRoots(Cm3ReferralEdge edge, out ImmutableArray<int> targetRootIds) =>
+        BySiteTargetRootsByEdge.TryGetValue((edge.FromNodeId, edge.EdgeSeq), out targetRootIds) && !targetRootIds.IsEmpty;
 
     public bool IsOmitCode(int nodeId) => OmitCodeNodeIds.Contains(nodeId);
 
@@ -79,8 +87,14 @@ public static class Cm3ReferralGraphBuilder
 
     private static readonly Regex LeadingHierarchyMarksRegex = new(@"^[―–—−\-]+\s*", RegexOptions.CultureInvariant);
     private static readonly Regex ParenBlockRegex = new(@"[（(][^（）()]*[）)]", RegexOptions.CultureInvariant);
+    private static readonly Regex TrailingResidualTagRegex = new(
+        @"(?:\s+|[,，]\s*)(?:NEC|NOS)\s*\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex GenericQualifierRegex = new(
         @"(?:按部位|按特定部位|按具体部位|按类型|按方式|按入路|特定部位|具体部位|亚目|subcategor|by\s+site|by\s+type|specific\s+site)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex BySiteLeadTermRegex = new(
+        @"^\s*(?<lead>[^,，、]+?)\s*[,，、\s]*(?:按部位|按特定部位|按具体部位|by\s+site|by\s+specific\s+site)\s*\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static Cm3ReferralGraph GetOrBuild(Cm3KnowledgeSnapshot snapshot)
@@ -97,6 +111,7 @@ public static class Cm3ReferralGraphBuilder
         var rootLookupEn = BuildRootLookup(snapshot, useEnglish: true);
 
         var edgesByNode = new Dictionary<int, List<Cm3ReferralEdge>>();
+        var bySiteTargets = new Dictionary<(int FromNodeId, int EdgeSeq), ImmutableArray<int>>();
         var omitNodes = new HashSet<int>();
         var subcategoryNodes = new HashSet<int>();
         var codeAlsoByNode = new Dictionary<int, List<string>>();
@@ -156,7 +171,13 @@ public static class Cm3ReferralGraphBuilder
 
                         if (edge.ParseStatus == Cm3DirectiveParseStatus.Resolved) resolvedCount++;
                         else if (edge.ParseStatus == Cm3DirectiveParseStatus.Ambiguous) ambiguousCount++;
-                        else unresolvedCount++;
+                        else
+                        {
+                            unresolvedCount++;
+                            var bySiteRoots = TryResolveBySiteLeadRoots(snapshot, node, edge, rootLookupZh, rootLookupEn);
+                            if (!bySiteRoots.IsEmpty)
+                                bySiteTargets[(edge.FromNodeId, edge.EdgeSeq)] = bySiteRoots;
+                        }
                         break;
                 }
             }
@@ -179,7 +200,63 @@ public static class Cm3ReferralGraphBuilder
             omitCodeNodeIds: omitNodes.ToFrozenSet(),
             subcategoryNodeIds: subcategoryNodes.ToFrozenSet(),
             codeAlsoNotesByNode: codeAlsoByNode.ToFrozenDictionary(kv => kv.Key, kv => kv.Value.ToImmutableArray()),
-            summary: summary);
+            summary: summary,
+            bySiteTargetRootsByEdge: bySiteTargets.ToFrozenDictionary());
+    }
+
+    private static ImmutableArray<int> TryResolveBySiteLeadRoots(
+        Cm3KnowledgeSnapshot snapshot,
+        Cm3KnowledgeNode sourceNode,
+        Cm3ReferralEdge edge,
+        Dictionary<string, List<int>> rootLookupZh,
+        Dictionary<string, List<int>> rootLookupEn)
+    {
+        if (string.IsNullOrWhiteSpace(edge.TargetText)) return ImmutableArray<int>.Empty;
+
+        // 支持并列复合按部位指引（如 “引流,按部位和切开,按部位” / “Drainage, by site and Incision, by site”）
+        var subTargets = Regex.Split(edge.TargetText, @"(?:\s*和\s*|\s+and\s+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var leadTerms = new List<string>();
+        foreach (var sub in subTargets)
+        {
+            var m = BySiteLeadTermRegex.Match(sub);
+            if (!m.Success) return ImmutableArray<int>.Empty; // 任一段非“按部位”则不盲目解析，保持诚实 Unresolved
+            var lead = m.Groups["lead"].Value.Trim();
+            if (!string.IsNullOrWhiteSpace(lead)) leadTerms.Add(lead);
+        }
+        if (leadTerms.Count == 0) return ImmutableArray<int>.Empty;
+
+        var sourceAncestors = snapshot.GetAncestorPath(sourceNode.NodeId);
+        var sourceRootId = sourceAncestors.IsEmpty ? sourceNode.NodeId : sourceAncestors[0];
+
+        var candidates = new List<int>();
+        foreach (var leadText in leadTerms.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var isEnglish = leadText.All(c => c < 128);
+            var lookup = isEnglish ? rootLookupEn : rootLookupZh;
+            var key = NormalizeLookupKey(leadText, isEnglish);
+            if (string.IsNullOrEmpty(key)) continue;
+
+            var hitCountBefore = candidates.Count;
+            if (lookup.TryGetValue(key, out var exactRoots))
+                candidates.AddRange(exactRoots);
+
+            // 兼容常见单动词指向带括注的主导词（如 “切开” -> “切开（和引流）” #10318）
+            if (!isEnglish && candidates.Count == hitCountBefore && !leadText.EndsWith('术'))
+            {
+                var withShu = NormalizeLookupKey(leadText + "术", false);
+                if (lookup.TryGetValue(withShu, out var shuRoots))
+                    candidates.AddRange(shuRoots);
+            }
+        }
+
+        // 排除当前所在根节点避免自环；优先保留带子节点且无直接模糊编码的目录主根
+        var filtered = candidates
+            .Where(id => id != sourceRootId && !snapshot.GetChildren(id).IsEmpty)
+            .Distinct()
+            .OrderBy(id => id)
+            .ToImmutableArray();
+
+        return filtered;
     }
 
     private static Cm3ReferralEdge ResolveReferralDirective(
@@ -379,6 +456,17 @@ public static class Cm3ReferralGraphBuilder
         var noParenKey = NormalizeLookupKey(withoutParen, useEnglish);
         if (!string.IsNullOrEmpty(noParenKey) && !string.Equals(noParenKey, fullKey, StringComparison.OrdinalIgnoreCase))
             yield return noParenKey;
+
+        // 剥离尾部独立 NEC/NOS，使“―另见 甲状腺切除术”可唯一解析到“甲状腺切除术 NEC”等标准主导词根
+        var noResidual = TrailingResidualTagRegex.Replace(withoutParen, string.Empty).Trim();
+        if (!string.IsNullOrEmpty(noResidual) && !string.Equals(noResidual, withoutParen, StringComparison.Ordinal))
+        {
+            var noResidualKey = NormalizeLookupKey(noResidual, useEnglish);
+            if (!string.IsNullOrEmpty(noResidualKey) &&
+                !string.Equals(noResidualKey, fullKey, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(noResidualKey, noParenKey, StringComparison.OrdinalIgnoreCase))
+                yield return noResidualKey;
+        }
     }
 
     private static string ExtractTargetText(string rawText, bool isEnglish)

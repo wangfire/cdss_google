@@ -183,6 +183,11 @@ public sealed class Cm3DualEngineOrchestrator
             matchResults.Add(finalResult);
         }
 
+        // 6. 同一场次内（严格不跨场）辅助步骤与已实施主手术编码去重归并提示：
+        // 若 AuxiliaryStep 仅推出与同场 Independent 主手术完全相同的编码（如血肿腔引流管重复命中 01.39），
+        // 清空其重复候选并标明已归并主手术，避免对同一操作重复计码（不同编码的潜在附加项如 02.05 / 06.09 / 54.25 完整保留）。
+        ApplySameSessionDuplicatePrimaryCodeGuard(extraction.Facts, matchResults);
+
         return new Cm3DualEngineRunResult(
             RecordId: request.RecordId,
             KnowledgeVersionId: snapshot.Version.VersionId,
@@ -191,5 +196,58 @@ public sealed class Cm3DualEngineOrchestrator
             MatchResults: matchResults,
             AiDegraded: aiDegraded,
             DegradeReason: degradeReason);
+    }
+
+    private static void ApplySameSessionDuplicatePrimaryCodeGuard(
+        IReadOnlyList<Cm3OperationFact> facts,
+        List<Cm3MatchResult> results)
+    {
+        if (facts.Count < 2 || facts.Count != results.Count) return;
+
+        var primaryCodesBySession = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        for (var i = 0; i < facts.Count; i++)
+        {
+            var f = facts[i];
+            var r = results[i];
+            if (f.Independence != Cm3Independence.Independent) continue;
+            if (f.ExecutionStatus is not (Cm3ExecutionStatus.Performed or Cm3ExecutionStatus.PartiallyPerformed or Cm3ExecutionStatus.AbortedAfterPartial))
+                continue;
+            if (r.Candidates.Count == 0) continue;
+
+            if (!primaryCodesBySession.TryGetValue(f.SessionId, out var codeSet))
+            {
+                codeSet = new HashSet<string>(StringComparer.Ordinal);
+                primaryCodesBySession[f.SessionId] = codeSet;
+            }
+            foreach (var c in r.Candidates)
+                codeSet.Add(c.CodeExpression);
+        }
+
+        if (primaryCodesBySession.Count == 0) return;
+
+        for (var i = 0; i < facts.Count; i++)
+        {
+            var f = facts[i];
+            var r = results[i];
+            if (f.Independence != Cm3Independence.AuxiliaryStep || r.Candidates.Count == 0) continue;
+            if (!primaryCodesBySession.TryGetValue(f.SessionId, out var primaryCodes) || primaryCodes.Count == 0) continue;
+
+            var duplicateCodes = r.Candidates
+                .Select(c => c.CodeExpression)
+                .Where(primaryCodes.Contains)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+
+            if (duplicateCodes.Length == r.Candidates.Count)
+            {
+                var mergedReason = $"MergedIntoPrimaryCode:该辅助步骤推出的编码（{string.Join("、", duplicateCodes)}）已包含在同场主手术中，不重复追加编码";
+                results[i] = r with
+                {
+                    Status = Cm3MatchStatus.ReviewRequired,
+                    Candidates = Array.Empty<Cm3CodeCandidate>(),
+                    ReviewReasons = r.ReviewReasons.Append(mergedReason).Distinct(StringComparer.Ordinal).ToArray()
+                };
+            }
+        }
     }
 }

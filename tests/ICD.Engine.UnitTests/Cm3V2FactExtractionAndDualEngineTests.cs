@@ -499,7 +499,8 @@ public sealed class Cm3V2FactExtractionAndDualEngineTests
             ],
             snapshot));
 
-        openRes.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        openRes.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", openRes.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}]");
         openRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "50.12");
 
         var lapFact = openFact with { FactId = "op-liver-lap", Approach = "腹腔镜" };
@@ -554,6 +555,295 @@ public sealed class Cm3V2FactExtractionAndDualEngineTests
         var matchRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
             fact, grounded.Evidences, RealProvider.Value.GetActiveSnapshot()));
         matchRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "47.01");
+    }
+
+    [Fact]
+    public async Task DeterministicTitleAnchor_RecoversOmittedPrimaryOperation_AndActivatesRoutineStepGuard()
+    {
+        // 模拟本地 7B 模型漏抽标题主手术（把主术正文拆成了 ComponentStep，又抽出了消毒/皮肤切开/筋膜分离/乳胶片放置/皮肤缝合/标本送检）
+        const string record = """
+            手术名称：双侧甲状腺次全切除术
+            手术经过：常规颈、颌、上胸部消毒铺巾。颈前切开皮肤、皮下组织及颈阔肌，分离颈前筋膜显露甲状腺，左叶大部切除，同法处理右叶。双侧甲状腺创面各放置1根乳胶片引流，逐层缝合组织及皮肤，切除标本送病理检查。
+            """;
+
+        const string mockJson = """
+            {
+              "operations": [
+                {
+                  "draftId": "op-1", "actionRaw": "消毒", "actionNormalized": "Disinfection",
+                  "targetRaw": "颈、颌、上胸部", "targetNormalized": null, "anatomicalSite": "颈、颌、上胸部",
+                  "subsite": null, "laterality": "NotApplicable", "anatomicalLayer": null, "approach": null, "extent": null,
+                  "deviceOrMaterial": [], "executionStatus": "Performed", "independence": "AuxiliaryStep",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.9, "sourceTitleText": null, "reviewFlags": [],
+                  "evidences": [{ "field": "action", "quote": "常规颈、颌、上胸部消毒铺巾", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }]
+                },
+                {
+                  "draftId": "op-2", "actionRaw": "切开", "actionNormalized": "Incision",
+                  "targetRaw": "皮肤、皮下组织及颈阔肌", "targetNormalized": null, "anatomicalSite": "颈前",
+                  "subsite": null, "laterality": "NotApplicable", "anatomicalLayer": null, "approach": null, "extent": null,
+                  "deviceOrMaterial": [], "executionStatus": "Performed", "independence": "AuxiliaryStep",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.9, "sourceTitleText": null, "reviewFlags": [],
+                  "evidences": [{ "field": "action", "quote": "颈前切开皮肤、皮下组织及颈阔肌", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }]
+                },
+                {
+                  "draftId": "op-3", "actionRaw": "分离", "actionNormalized": "Dissection",
+                  "targetRaw": "颈前筋膜", "targetNormalized": null, "anatomicalSite": "颈前筋膜",
+                  "subsite": null, "laterality": "NotApplicable", "anatomicalLayer": null, "approach": null, "extent": null,
+                  "deviceOrMaterial": [], "executionStatus": "Performed", "independence": "AuxiliaryStep",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.9, "sourceTitleText": null, "reviewFlags": [],
+                  "evidences": [{ "field": "action", "quote": "分离颈前筋膜", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }]
+                },
+                {
+                  "draftId": "op-4", "actionRaw": "切除", "actionNormalized": "Resection",
+                  "targetRaw": "左叶", "targetNormalized": null, "anatomicalSite": "甲状腺",
+                  "subsite": null, "laterality": "Left", "anatomicalLayer": null, "approach": null, "extent": "大部",
+                  "deviceOrMaterial": [], "executionStatus": "Performed", "independence": "ComponentStep",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.9, "sourceTitleText": null, "reviewFlags": [],
+                  "evidences": [{ "field": "action", "quote": "左叶大部切除", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }]
+                },
+                {
+                  "draftId": "op-5", "actionRaw": "放置", "actionNormalized": "Placement",
+                  "targetRaw": "乳胶片", "targetNormalized": null, "anatomicalSite": "双侧甲状腺创面",
+                  "subsite": null, "laterality": "Bilateral", "anatomicalLayer": null, "approach": null, "extent": null,
+                  "deviceOrMaterial": ["乳胶片"], "executionStatus": "Performed", "independence": "AuxiliaryStep",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.9, "sourceTitleText": null, "reviewFlags": [],
+                  "evidences": [{ "field": "action", "quote": "双侧甲状腺创面各放置1根乳胶片引流", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }]
+                },
+                {
+                  "draftId": "op-6", "actionRaw": "缝合", "actionNormalized": "Suture",
+                  "targetRaw": "组织及皮肤", "targetNormalized": null, "anatomicalSite": "皮肤",
+                  "subsite": null, "laterality": "NotApplicable", "anatomicalLayer": null, "approach": null, "extent": null,
+                  "deviceOrMaterial": [], "executionStatus": "Performed", "independence": "AuxiliaryStep",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.9, "sourceTitleText": null, "reviewFlags": [],
+                  "evidences": [{ "field": "action", "quote": "逐层缝合组织及皮肤", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }]
+                },
+                {
+                  "draftId": "op-7", "actionRaw": "送病理检查", "actionNormalized": "Pathology",
+                  "targetRaw": "切除标本", "targetNormalized": null, "anatomicalSite": null,
+                  "subsite": null, "laterality": "NotApplicable", "anatomicalLayer": null, "approach": null, "extent": null,
+                  "deviceOrMaterial": [], "executionStatus": "Performed", "independence": "AuxiliaryStep",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.9, "sourceTitleText": null, "reviewFlags": [],
+                  "evidences": [{ "field": "action", "quote": "切除标本送病理检查", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }]
+                }
+              ],
+              "relations": []
+            }
+            """;
+
+        var mockAi = new Cm3SemanticAssistService(new StubPrivateModelClient(new(true, mockJson)));
+        var extractor = new Cm3OperationFactExtractor(mockAi);
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+        var orchestrator = new Cm3DualEngineOrchestrator(RealProvider.Value, extractor, matcher, mockAi);
+
+        var run = await orchestrator.RunAsync(new Cm3ExtractionRequest(record, "REC-TITLE-ANCHOR", AllowAiAssist: true));
+        run.AiDegraded.Should().BeFalse();
+
+        // 1. 确定性补回结构化标题行主手术并精准 ExactMatch 06.39
+        var titleMatch = run.MatchResults.First(r => r.FactId.Contains("-title-", StringComparison.Ordinal));
+        titleMatch.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        titleMatch.Candidates.Should().ContainSingle(c => c.CodeExpression == "06.39");
+
+        // 2. 消毒、皮肤切开、颈前筋膜分离、皮肤缝合、标本送检全部被拦截不出码
+        foreach (var blockedId in new[] { "op-1", "op-2", "op-3", "op-6", "op-7" })
+        {
+            var r = run.MatchResults.Single(x => x.FactId == blockedId);
+            r.Candidates.Should().BeEmpty($"step {blockedId} should be blocked from coding");
+        }
+
+        // 3. 乳胶片放置引流凭原文“引流”证据召回 06.09，且作为 AuxiliaryStep 保留待核实
+        var drainMatch = run.MatchResults.Single(x => x.FactId == "op-5");
+        drainMatch.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        drainMatch.Candidates.Select(c => c.CodeExpression).Should().Contain("06.09");
+    }
+
+    [Fact]
+    public async Task SameSessionDuplicatePrimaryCodeGuard_MergesAuxiliaryDrainIntoPrimary0139()
+    {
+        const string record = """
+            手术名称：左侧颞叶脑内血肿清除术
+            手术经过：开颅切开左颞上回脑皮质进入血肿腔清除血肿，予人工硬脑膜补片修补硬脑膜，于血肿腔内放置引流管作脑内引流，使用微型颅骨接骨板固定骨瓣。
+            """;
+
+        const string mockJson = """
+            {
+              "operations": [
+                {
+                  "draftId": "op-ich", "actionRaw": "清除术", "actionNormalized": "Decortication",
+                  "targetRaw": "血肿", "targetNormalized": "Hematoma", "anatomicalSite": "左侧颞叶脑内",
+                  "subsite": null, "laterality": "Left", "anatomicalLayer": null, "approach": "开颅", "extent": null,
+                  "deviceOrMaterial": [], "executionStatus": "Performed", "independence": "Independent",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.95, "sourceTitleText": "左侧颞叶脑内血肿清除术", "reviewFlags": [],
+                  "evidences": [
+                    { "field": "action", "quote": "左侧颞叶脑内血肿清除术", "sourceSection": "手术名称", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null },
+                    { "field": "approach", "quote": "开颅切开左颞上回脑皮质进入血肿腔清除血肿", "sourceSection": "手术经过", "evidenceRole": "DirectAttribute", "anchorBefore": null, "anchorAfter": null }
+                  ]
+                },
+                {
+                  "draftId": "op-dura", "actionRaw": "修补术", "actionNormalized": "Repair",
+                  "targetRaw": "硬脑膜", "targetNormalized": "Dura", "anatomicalSite": "硬脑膜",
+                  "subsite": null, "laterality": "NotApplicable", "anatomicalLayer": null, "approach": null, "extent": null,
+                  "deviceOrMaterial": ["人工硬脑膜补片"], "executionStatus": "Performed", "independence": "Independent",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.93, "sourceTitleText": null, "reviewFlags": [],
+                  "evidences": [{ "field": "action", "quote": "予人工硬脑膜补片修补硬脑膜", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }]
+                },
+                {
+                  "draftId": "op-drain", "actionRaw": "引流", "actionNormalized": "Drainage",
+                  "targetRaw": "脑内", "targetNormalized": "Brain", "anatomicalSite": "脑内",
+                  "subsite": null, "laterality": "NotApplicable", "anatomicalLayer": null, "approach": null, "extent": null,
+                  "deviceOrMaterial": ["引流管"], "executionStatus": "Performed", "independence": "AuxiliaryStep",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.88, "sourceTitleText": null, "reviewFlags": [],
+                  "evidences": [{ "field": "action", "quote": "于血肿腔内放置引流管作脑内引流", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }]
+                },
+                {
+                  "draftId": "op-plate", "actionRaw": "固定", "actionNormalized": "Insertion",
+                  "targetRaw": "骨瓣", "targetNormalized": "Skull", "anatomicalSite": "骨瓣",
+                  "subsite": null, "laterality": "NotApplicable", "anatomicalLayer": null, "approach": null, "extent": null,
+                  "deviceOrMaterial": ["微型颅骨接骨板"], "executionStatus": "Performed", "independence": "AuxiliaryStep",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.90, "sourceTitleText": null, "reviewFlags": [],
+                  "evidences": [{ "field": "action", "quote": "使用微型颅骨接骨板固定骨瓣", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }]
+                }
+              ],
+              "relations": []
+            }
+            """;
+
+        var mockAi = new Cm3SemanticAssistService(new StubPrivateModelClient(new(true, mockJson)));
+        var extractor = new Cm3OperationFactExtractor(mockAi);
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+        var orchestrator = new Cm3DualEngineOrchestrator(RealProvider.Value, extractor, matcher, mockAi);
+
+        var run = await orchestrator.RunAsync(new Cm3ExtractionRequest(record, "REC-ICH-01", AllowAiAssist: true));
+        run.AiDegraded.Should().BeFalse();
+
+        var ich = run.MatchResults.Single(x => x.FactId == "op-ich");
+        ich.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        ich.Candidates.Should().ContainSingle(c => c.CodeExpression == "01.39");
+
+        var dura = run.MatchResults.Single(x => x.FactId == "op-dura");
+        dura.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        dura.Candidates.Should().ContainSingle(c => c.CodeExpression == "02.12");
+
+        // 血肿腔脑内引流管重复推出 01.39 -> 被同场主码去重守卫归并，不重复追加 01.39
+        var drain = run.MatchResults.Single(x => x.FactId == "op-drain");
+        drain.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        drain.Candidates.Should().BeEmpty();
+        drain.ReviewReasons.Should().Contain(r => r.StartsWith("MergedIntoPrimaryCode:", StringComparison.Ordinal));
+
+        // 骨瓣微型颅骨接骨板固定 -> 02.05 独立于主码，保留为 ReviewRequired 候选供分类表核实
+        var plate = run.MatchResults.Single(x => x.FactId == "op-plate");
+        plate.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        plate.Candidates.Should().ContainSingle(c => c.CodeExpression == "02.05");
+    }
+
+    [Fact]
+    public async Task ShortTitleWithBodyAnatomy_GroundsFromSameSessionProcedureBody_AndResolves0139ViaBySiteReferral()
+    {
+        const string record = """
+            手术名称：开颅血肿清除术
+            手术经过：于左颞上回后部切开脑皮质约1cm，向下探查即见血肿，用吸引器清除血肿约50ml。
+            """;
+
+        var grounder = new Cm3EvidenceGrounder();
+        var sessions = Cm3SessionSegmenter.Segment(record);
+        var draft = new Cm3OperationDraft(
+            DraftId: "op-short-title",
+            SessionId: sessions[0].SessionId,
+            Action: new("切除术", "Hemisection"),
+            Target: new("血肿", "Hematoma"),
+            AnatomicalSite: "脑皮质",
+            Subsite: "左颞上回",
+            Laterality: Cm3Laterality.Left,
+            AnatomicalLayer: null,
+            Approach: "开颅",
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceDrafts: [new("action", "开颅血肿清除术", "手术名称", Cm3EvidenceRole.DirectExecution)],
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>(),
+            SourceTitleText: "开颅血肿清除术");
+
+        var grounded = grounder.VerifyInSessions(record, sessions, [draft]);
+        var fact = grounded.Facts.Should().ContainSingle().Subject;
+        fact.Target?.Raw.Should().Be("血肿");
+        fact.AnatomicalSite.Should().Be("脑皮质");
+        fact.Subsite.Should().Be("左颞上回");
+        fact.ReviewFlags.Should().NotContain("EvidenceUnverified:anatomicalSite");
+
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+        var res = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            fact, grounded.Evidences, RealProvider.Value.GetActiveSnapshot()));
+
+        res.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", res.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}], reasons=[{string.Join("; ", res.ReviewReasons)}]");
+        res.Candidates.Should().ContainSingle(c => c.CodeExpression == "01.39");
+    }
+
+    [Fact]
+    public async Task SameSessionConflictDetectorAndRegionalLymphRecovery_WorkEndToEnd()
+    {
+        // 模拟文书内部矛盾（保乳术 vs 步骤3出现模板词改良根治术）+ AI 漏抽腋窝解剖 + 误将神经血管探查标为 Independent
+        const string record = """
+            手术名称：左乳腺癌保乳术+左上肢神经血管探查术
+            手术经过：步骤1：左乳腺癌保乳术。步骤3：左乳腺癌改良根治术+左上肢神经血管探查术。组织剥离：左侧部分乳腺，癌肿扩大切除四周切缘及基底部阴性。解剖腋窝，见肿大淋巴结数枚，胸长背神经保留，肩胛下脉管保留。
+            """;
+
+        const string mockJson = """
+            {
+              "operations": [
+                {
+                  "draftId": "op-bcs", "actionRaw": "扩大切除", "actionNormalized": "Excision",
+                  "targetRaw": "癌肿", "targetNormalized": "Lesion", "anatomicalSite": "左乳腺",
+                  "subsite": null, "laterality": "Left", "anatomicalLayer": null, "approach": null, "extent": "局部",
+                  "deviceOrMaterial": [], "executionStatus": "Performed", "independence": "Independent",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.95, "sourceTitleText": "左乳腺癌保乳术", "reviewFlags": [],
+                  "evidences": [
+                    { "field": "action", "quote": "癌肿扩大切除四周切缘及基底部阴性", "sourceSection": "手术经过", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null },
+                    { "field": "anatomicalSite", "quote": "左乳腺癌保乳术", "sourceSection": "手术名称", "evidenceRole": "DirectAttribute", "anchorBefore": null, "anchorAfter": null }
+                  ]
+                },
+                {
+                  "draftId": "op-nv", "actionRaw": "探查", "actionNormalized": "Exploration",
+                  "targetRaw": "左上肢神经血管", "targetNormalized": null, "anatomicalSite": null,
+                  "subsite": null, "laterality": "Left", "anatomicalLayer": null, "approach": null, "extent": null,
+                  "deviceOrMaterial": [], "executionStatus": "Performed", "independence": "Independent",
+                  "temporalScope": "CurrentProcedure", "extractionConfidence": 0.90, "sourceTitleText": "左上肢神经血管探查术", "reviewFlags": [],
+                  "evidences": [
+                    { "field": "action", "quote": "左乳腺癌保乳术+左上肢神经血管探查术", "sourceSection": "手术名称", "evidenceRole": "DirectExecution", "anchorBefore": null, "anchorAfter": null }
+                  ]
+                }
+              ],
+              "relations": []
+            }
+            """;
+
+        var mockAi = new Cm3SemanticAssistService(new StubPrivateModelClient(new(true, mockJson)));
+        var extractor = new Cm3OperationFactExtractor(mockAi);
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+        var orchestrator = new Cm3DualEngineOrchestrator(RealProvider.Value, extractor, matcher, mockAi);
+
+        var run = await orchestrator.RunAsync(new Cm3ExtractionRequest(record, "REC-BCS-CONFLICT", AllowAiAssist: true));
+        run.AiDegraded.Should().BeFalse();
+
+        // 1. 主手术自动挂上同场术式冲突告警（保乳 vs 改良根治），且首选命中 85.21（不落 85.43）
+        var bcsFact = run.Extraction.Facts.Single(f => f.FactId == "op-bcs");
+        bcsFact.ReviewFlags.Should().Contain(r => r.StartsWith("RecordProcedureConflict:", StringComparison.Ordinal));
+        var bcsMatch = run.MatchResults.Single(r => r.FactId == "op-bcs");
+        bcsMatch.Candidates.Select(c => c.CodeExpression).Should().Contain("85.21");
+        bcsMatch.Candidates.Select(c => c.CodeExpression).Should().NotContain("85.43");
+
+        // 2. 确定性补回被 AI 漏抽的“解剖腋窝 + 肿大淋巴结”，定级为 ReviewRequired 且给出 40.23 待核实
+        var lymphMatch = run.MatchResults.Single(r => r.FactId.Contains("-lymph-", StringComparison.Ordinal));
+        lymphMatch.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        lymphMatch.Candidates.Select(c => c.CodeExpression).Should().Contain("40.23");
+
+        // 3. 仅标题的“左上肢神经血管探查术”被拦截，不出 04.04 / 38.03
+        var nvMatch = run.MatchResults.Single(r => r.FactId == "op-nv");
+        nvMatch.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        nvMatch.Candidates.Should().BeEmpty();
+        nvMatch.ReviewReasons.Should().Contain(r => r.StartsWith("TitleBodyDiscrepancy:", StringComparison.Ordinal));
     }
 
     private static Cm3OperationDraft MakeSingleQuoteDraft(

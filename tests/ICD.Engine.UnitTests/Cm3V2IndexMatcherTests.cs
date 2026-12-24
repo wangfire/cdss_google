@@ -103,7 +103,8 @@ public sealed class Cm3V2IndexMatcherTests
 
         var result = await matcher.MatchAsync(new Cm3IndexMatchRequest(fact, evidences, snapshot));
         result.SearchCompleted.Should().BeTrue();
-        result.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        result.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", result.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}], reasons=[{string.Join("; ", result.ReviewReasons)}]");
         result.Candidates.Should().ContainSingle(c => c.CodeExpression == "51.24");
         result.Candidates[0].FullIndexPath.Should().Contain(s => s.Contains("胆囊切除术"));
         result.Candidates[0].FullIndexPath.Should().Contain(s => s.Contains("部分"));
@@ -320,7 +321,8 @@ public sealed class Cm3V2IndexMatcherTests
             [VerifiedEvidence("e1", "f-multi-path", "action", "切除术"), VerifiedEvidence("e2", "f-multi-path", "target", "肝")],
             snapshot));
 
-        result.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        result.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", result.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}], reasons=[{string.Join("; ", result.ReviewReasons)}]");
         result.Candidates.Should().ContainSingle(c => c.CodeExpression == "50.22");
         result.Candidates[0].Paths.Count.Should().Be(2);
     }
@@ -463,7 +465,8 @@ public sealed class Cm3V2IndexMatcherTests
         var res = await matcher.MatchAsync(new Cm3IndexMatchRequest(
             fact, [VerifiedEvidence("e1", "f-no-rev", "action", "腹腔镜下胆囊部分切除术")], snapshot));
 
-        res.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        res.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", res.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}], reasons=[{string.Join("; ", res.ReviewReasons)}]");
         res.Candidates.Should().ContainSingle(c => c.CodeExpression == "51.24");
         res.Candidates.Select(c => c.CodeExpression).Should().NotContain(["28.3", "80.80"]);
     }
@@ -625,7 +628,8 @@ public sealed class Cm3V2IndexMatcherTests
             appendectomyFact,
             [new Cm3OperationEvidence("ev-app", "op-app", "s-1", "action", "腹腔镜阑尾切除术", 0, 8, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution)],
             snapshot));
-        appRes.Status.Should().Be(Cm3MatchStatus.ExactMatch);
+        appRes.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", appRes.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}], reasons=[{string.Join("; ", appRes.ReviewReasons)}]");
         appRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "47.01");
 
         // 同场次伴随阑尾切除术 -> 沿 阑尾粘连松解术(#7228) -> 伴阑尾切除术(#7229) -> 腹腔镜(#7230) 归并到 47.01，绝不输出 54.51
@@ -778,5 +782,411 @@ public sealed class Cm3V2IndexMatcherTests
             [new Cm3OperationEvidence("ev-wi", "op-wound-inspect", "s-1", "action", "检查创面无活动性出血", 0, 9, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution)],
             snapshot));
         woundRes.Candidates.Select(c => c.CodeExpression).Should().NotContain("54.21");
+    }
+
+    [Fact]
+    public async Task RealWorkbook_BilateralSubtotalThyroidectomy_ExactMatch0639_AndExcludes062_064_3029()
+    {
+        var snapshot = RealSnapshot.Value;
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+
+        var fact = new Cm3OperationFact(
+            FactId: "op-thyroid-main",
+            SessionId: "s-thy-1",
+            Action: new("切除术", "Thyroidectomy"),
+            Target: new("双侧甲状腺", "Thyroid"),
+            AnatomicalSite: "双侧甲状腺",
+            Subsite: null,
+            Laterality: Cm3Laterality.Bilateral,
+            AnatomicalLayer: null,
+            Approach: null,
+            Extent: "次全",
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-th1", "ev-th2"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>(),
+            SourceTitleText: "双侧甲状腺次全切除术");
+
+        var evidences = new[]
+        {
+            VerifiedEvidence("ev-th1", "op-thyroid-main", "action", "双侧甲状腺次全切除术"),
+            VerifiedEvidence("ev-th2", "op-thyroid-main", "extent", "次全")
+        };
+
+        var res = await matcher.MatchAsync(new Cm3IndexMatchRequest(fact, evidences, snapshot));
+        res.SearchCompleted.Should().BeTrue();
+        res.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", res.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}], reasons=[{string.Join("; ", res.ReviewReasons)}]");
+        res.Candidates.Should().ContainSingle(c => c.CodeExpression == "06.39");
+        res.Candidates.Select(c => c.CodeExpression).Should().NotContain(["06.2", "06.4", "30.29"]);
+        res.Candidates[0].SourceNodeIds.Should().ContainInOrder(5798, 5800);
+    }
+
+    [Fact]
+    public async Task RealWorkbook_ClosedSetAlignmentGuard_BlocksUnmentionedPrefixAndEponymEntries()
+    {
+        var snapshot = RealSnapshot.Value;
+        var matcher = new Cm3IndexMatcher();
+
+        // 事实仅提及甲状腺，闭集对齐错误返回 环甲状腺切除术(#5192, 30.29)、偏侧甲状腺切除术(#8316, 06.2)、Sistrunk 手术(#12053, 06.7)
+        var fact = new Cm3OperationFact(
+            FactId: "op-cs-guard",
+            SessionId: "s-cs-1",
+            Action: new("处理", "Procedure"),
+            Target: new("甲状腺", "Thyroid"),
+            AnatomicalSite: "甲状腺",
+            Subsite: "锥体叶",
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: null,
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-cs1"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.85,
+            ReviewFlags: Array.Empty<string>());
+
+        var alignment = new Cm3ClosedSetAlignment(
+            FactId: "op-cs-guard",
+            AlignedNodeIds: [5192, 8316, 12053],
+            AlignedTerms: Array.Empty<string>());
+
+        var res = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            fact,
+            [VerifiedEvidence("ev-cs1", "op-cs-guard", "action", "切除甲状腺锥体叶")],
+            snapshot,
+            ClosedSetAlignment: alignment));
+
+        res.Candidates.Select(c => c.CodeExpression).Should().NotContain(["30.29", "06.2", "06.7"]);
+        res.Status.Should().NotBe(Cm3MatchStatus.ExactMatch);
+    }
+
+    [Fact]
+    public async Task RealWorkbook_SameSessionRoutineStepsGuard_BlocksSubsumedStepsAndKeepsDrainageForReview()
+    {
+        var snapshot = RealSnapshot.Value;
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+
+        var primaryFact = new Cm3OperationFact(
+            FactId: "op-main",
+            SessionId: "s-thy-2",
+            Action: new("切除术", "Thyroidectomy"),
+            Target: new("甲状腺", "Thyroid"),
+            AnatomicalSite: "双侧甲状腺",
+            Subsite: null,
+            Laterality: Cm3Laterality.Bilateral,
+            AnatomicalLayer: null,
+            Approach: null,
+            Extent: "次全",
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-m1"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>(),
+            SourceTitleText: "双侧甲状腺次全切除术");
+
+        var coFacts = new[] { primaryFact };
+
+        // 1. 同靶器官血管结扎（AuxiliaryStep）-> 归并主手术，不单独出 06.92
+        var vesselLigation = MakeSimpleFact("op-lig", "结扎", target: "甲状腺血管", independence: Cm3Independence.AuxiliaryStep);
+        var ligRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            vesselLigation, [VerifiedEvidence("e-lig", "op-lig", "action", "结扎甲状腺血管断端")], snapshot, CoPerformedSessionFacts: coFacts));
+        ligRes.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        ligRes.Candidates.Should().BeEmpty();
+        ligRes.ReviewReasons.Should().Contain(r => r.StartsWith("SubsumedRoutineStep:", StringComparison.Ordinal));
+
+        // 2. 同靶器官创面缝合（AuxiliaryStep）-> 归并主手术，不单独出 06.93
+        var woundSuture = MakeSimpleFact("op-wsut", "缝合", target: "甲状腺创面", independence: Cm3Independence.AuxiliaryStep);
+        var wsutRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            woundSuture, [VerifiedEvidence("e-wsut", "op-wsut", "action", "缝合甲状腺创面")], snapshot, CoPerformedSessionFacts: coFacts));
+        wsutRes.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        wsutRes.Candidates.Should().BeEmpty();
+
+        // 3. 常规皮肤/逐层组织切口缝合（AuxiliaryStep）-> 归并主手术，不单独出 86.59
+        var skinSuture = MakeSimpleFact("op-skin", "缝合", target: "颈部皮肤切口", independence: Cm3Independence.AuxiliaryStep);
+        var skinRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            skinSuture, [VerifiedEvidence("e-skin", "op-skin", "action", "皮内缝合皮肤")], snapshot, CoPerformedSessionFacts: coFacts));
+        skinRes.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        skinRes.Candidates.Should().BeEmpty();
+
+        // 4. 仅标本送病理检查 -> V1.0 §4.2 红线，不单独出码
+        var pathologyFact = MakeSimpleFact("op-path", "送病理检查", target: "切除组织", independence: Cm3Independence.AuxiliaryStep);
+        var pathRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            pathologyFact, [VerifiedEvidence("e-path", "op-path", "action", "切除标本送病理检查")], snapshot, CoPerformedSessionFacts: coFacts));
+        pathRes.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        pathRes.Candidates.Should().BeEmpty();
+        pathRes.ReviewReasons.Should().Contain(r => r.StartsWith("NonCodableRoutineStep:", StringComparison.Ordinal));
+
+        // 5. 放置乳胶片引流（AuxiliaryStep）-> 绝不拦截，保留为待核实 ReviewRequired 并给出 06.09 候选
+        var drainFact = new Cm3OperationFact(
+            FactId: "op-drain",
+            SessionId: "s-thy-2",
+            Action: new("放置引流", "Drainage"),
+            Target: new("双侧甲状腺创面", "Thyroid"),
+            AnatomicalSite: "双侧甲状腺创面",
+            Subsite: null,
+            Laterality: Cm3Laterality.Bilateral,
+            AnatomicalLayer: null,
+            Approach: null,
+            Extent: null,
+            DeviceOrMaterial: ["乳胶片"],
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.AuxiliaryStep,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["e-drain"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.9,
+            ReviewFlags: Array.Empty<string>());
+
+        var drainRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            drainFact, [VerifiedEvidence("e-drain", "op-drain", "action", "双侧甲状腺创面各放置乳胶片引流")], snapshot, CoPerformedSessionFacts: coFacts));
+        drainRes.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        drainRes.Candidates.Select(c => c.CodeExpression).Should().Contain("06.09");
+        drainRes.ReviewReasons.Should().Contain(r => r.StartsWith("AuxiliaryStep:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RealWorkbook_IntracerebralHematomaEvacuation_BlocksDecortication0151_Hits0139_0212_0205()
+    {
+        var snapshot = RealSnapshot.Value;
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+
+        // 1. 左侧颞叶脑内血肿清除术：即使模型错译 actionNormalized="Decortication" 且误把“人工硬脑膜补片”塞进 deviceOrMaterial，
+        // 也必须彻底拦截 01.51（去皮质术->脑膜），通过核准词证与按部位转引精准落码 01.39
+        var hematomaFact = new Cm3OperationFact(
+            FactId: "op-ich-main",
+            SessionId: "s-ich-1",
+            Action: new("清除术", "Decortication"),
+            Target: new("血肿", "Hematoma"),
+            AnatomicalSite: "左颞叶脑内",
+            Subsite: "左颞上回脑皮质",
+            Laterality: Cm3Laterality.Left,
+            AnatomicalLayer: null,
+            Approach: "开颅",
+            Extent: null,
+            DeviceOrMaterial: ["吸引器", "人工硬脑膜补片", "微型颅骨接骨板"],
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-ich1"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>(),
+            SourceTitleText: "左侧颞叶脑内血肿清除术");
+
+        var ichRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            hematomaFact,
+            [VerifiedEvidence("ev-ich1", "op-ich-main", "action", "左侧颞叶脑内血肿清除术")],
+            snapshot));
+
+        ichRes.SearchCompleted.Should().BeTrue();
+        ichRes.Candidates.Select(c => c.CodeExpression).Should().NotContain("01.51");
+        ichRes.Candidates.Select(c => c.CodeExpression).Should().NotContain("01.24");
+        ichRes.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", ichRes.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}], reasons=[{string.Join("; ", ichRes.ReviewReasons)}]");
+        ichRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "01.39");
+
+        // 2. 人工硬脑膜补片修补术 -> 精准命中 02.12（修补术->脑膜 #16016 / 移植物,移植->硬脑膜 #17361 折叠同码）
+        var duraRepairFact = new Cm3OperationFact(
+            FactId: "op-dura-repair",
+            SessionId: "s-ich-1",
+            Action: new("修补术", "Repair"),
+            Target: new("硬脑膜", "Dura"),
+            AnatomicalSite: "硬脑膜",
+            Subsite: null,
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: null,
+            Extent: null,
+            DeviceOrMaterial: ["人工硬脑膜补片"],
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-dura1"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.92,
+            ReviewFlags: Array.Empty<string>());
+
+        var duraRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            duraRepairFact,
+            [VerifiedEvidence("ev-dura1", "op-dura-repair", "action", "予人工硬脑膜补片修补硬脑膜")],
+            snapshot,
+            CoPerformedSessionFacts: [hematomaFact]));
+
+        duraRes.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", duraRes.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}], reasons=[{string.Join("; ", duraRes.ReviewReasons)}]");
+        duraRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "02.12");
+
+        // 3. 颅骨骨瓣微型接骨板固定（AuxiliaryStep）-> 命中 02.05（插入 #1091 -> 颅骨 #1457 -> 金属板 #1458）且强制 ReviewRequired 待分类表核实
+        var plateFixFact = new Cm3OperationFact(
+            FactId: "op-skull-plate",
+            SessionId: "s-ich-1",
+            Action: new("固定", "Fixation"),
+            Target: new("骨瓣", "Skull"),
+            AnatomicalSite: "颅骨",
+            Subsite: null,
+            Laterality: Cm3Laterality.NotApplicable,
+            AnatomicalLayer: null,
+            Approach: null,
+            Extent: null,
+            DeviceOrMaterial: ["微型颅骨接骨板"],
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.AuxiliaryStep,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-plate1"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.90,
+            ReviewFlags: Array.Empty<string>());
+
+        var plateRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            plateFixFact,
+            [VerifiedEvidence("ev-plate1", "op-skull-plate", "action", "使用微型颅骨接骨板将骨瓣固定")],
+            snapshot,
+            CoPerformedSessionFacts: [hematomaFact]));
+
+        plateRes.Status.Should().Be(Cm3MatchStatus.ReviewRequired,
+            $"candidates=[{string.Join(", ", plateRes.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}]");
+        plateRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "02.05");
+        plateRes.Candidates[0].SourceNodeIds.Should().ContainInOrder(1091, 1457, 1458);
+
+        // 4. 同场常规开颅钻孔铣切骨窗（AuxiliaryStep）-> 不单独追加 01.24
+        var craniotomyApproach = MakeSimpleFact("op-cran-app", "铣切", target: "颅骨骨窗", independence: Cm3Independence.AuxiliaryStep);
+        var cranRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            craniotomyApproach,
+            [VerifiedEvidence("ev-cran1", "op-cran-app", "action", "钻孔铣切颅骨形成骨窗")],
+            snapshot,
+            CoPerformedSessionFacts: [hematomaFact]));
+        cranRes.Candidates.Should().BeEmpty();
+        cranRes.ReviewReasons.Should().Contain(r => r.StartsWith("SubsumedRoutineStep:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RealWorkbook_BreastConservingSurgery_Hits8521_AxillaryNode4023And4051_BlocksTitleOnlyNeuroVascularExplore()
+    {
+        var snapshot = RealSnapshot.Value;
+        var matcher = new Cm3IndexMatcher(aliasStore: Cm3TerminologyAliasStore.CreateFromEmbeddedV1());
+
+        // 1. 左乳腺癌保乳局部扩大切除术 -> 经词证库（保乳术->肿块切除术/切除术，乳腺->乳房，癌肿->病损）命中 85.21，
+        // 且闭集若误推 #12001 乳腺部分切除术（根治）必须被根治越界防护拦截，绝不落 85.43
+        var bcsFact = new Cm3OperationFact(
+            FactId: "op-bcs-main",
+            SessionId: "s-bcs-1",
+            Action: new("扩大切除术", "Excision"),
+            Target: new("左乳腺癌肿", "Breast"),
+            AnatomicalSite: "左乳腺",
+            Subsite: null,
+            Laterality: Cm3Laterality.Left,
+            AnatomicalLayer: null,
+            Approach: null,
+            Extent: "局部",
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-bcs1"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.95,
+            ReviewFlags: Array.Empty<string>(),
+            SourceTitleText: "左乳腺癌保乳术");
+
+        var bcsRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            bcsFact,
+            [VerifiedEvidence("ev-bcs1", "op-bcs-main", "action", "左乳腺癌保乳术，癌肿扩大切除")],
+            snapshot,
+            ClosedSetAlignment: new Cm3ClosedSetAlignment("op-bcs-main", [12001], Array.Empty<string>())));
+
+        bcsRes.SearchCompleted.Should().BeTrue();
+        bcsRes.Candidates.Select(c => c.CodeExpression).Should().Contain("85.21");
+        bcsRes.Candidates.Select(c => c.CodeExpression).Should().NotContain(["85.43", "85.23"]);
+
+        // 2. 左腋窝淋巴结处理：范围未明（AuxiliaryStep + Uncertain）-> 命中 40.23 并保留 ReviewRequired 待核实；
+        // 若明确根治性清扫（Extent="根治"）-> 命中 40.51
+        var axillaUncertain = new Cm3OperationFact(
+            FactId: "op-axilla-unc",
+            SessionId: "s-bcs-1",
+            Action: new("解剖", "Excision"),
+            Target: new("淋巴结", "Lymph node"),
+            AnatomicalSite: "腋窝",
+            Subsite: null,
+            Laterality: Cm3Laterality.Left,
+            AnatomicalLayer: null,
+            Approach: null,
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Uncertain,
+            Independence: Cm3Independence.AuxiliaryStep,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-ax1"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.80,
+            ReviewFlags: Array.Empty<string>());
+
+        var axUncRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            axillaUncertain,
+            [VerifiedEvidence("ev-ax1", "op-axilla-unc", "action", "解剖腋窝，见肿大淋巴结数枚")],
+            snapshot,
+            CoPerformedSessionFacts: [bcsFact]));
+        axUncRes.Status.Should().Be(Cm3MatchStatus.ReviewRequired,
+            $"candidates=[{string.Join(", ", axUncRes.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}]");
+        axUncRes.Candidates.Select(c => c.CodeExpression).Should().Contain("40.23");
+
+        var axillaRadical = axillaUncertain with
+        {
+            FactId = "op-axilla-rad",
+            Action = new("清扫术", "Excision"),
+            Extent = "根治",
+            ExecutionStatus = Cm3ExecutionStatus.Performed,
+            Independence = Cm3Independence.Independent
+        };
+        var axRadRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            axillaRadical,
+            [VerifiedEvidence("ev-ax2", "op-axilla-rad", "action", "左腋窝淋巴结根治性清扫术")],
+            snapshot,
+            CoPerformedSessionFacts: [bcsFact]));
+        axRadRes.Status.Should().Be(Cm3MatchStatus.ExactMatch,
+            $"candidates=[{string.Join(", ", axRadRes.Candidates.Select(c => $"{c.CodeExpression}({string.Join("->", c.FullIndexPath)})"))}]");
+        axRadRes.Candidates.Should().ContainSingle(c => c.CodeExpression == "40.51");
+
+        // 3. 标题提及“左上肢神经血管探查术”，但同场存在主切除术且正文仅见标题/保留神经脉管（无独立神经/血管切开操作）-> 拦截 04.04 与 38.03
+        var nvExploreFact = new Cm3OperationFact(
+            FactId: "op-nv-exp",
+            SessionId: "s-bcs-1",
+            Action: new("探查", "Exploration"),
+            Target: new("左上肢神经血管", "Left Upper Limb Nerve and Vessel"),
+            AnatomicalSite: null,
+            Subsite: null,
+            Laterality: Cm3Laterality.Left,
+            AnatomicalLayer: null,
+            Approach: null,
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Performed,
+            Independence: Cm3Independence.Independent,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceIds: ["ev-nv1"],
+            Relations: Array.Empty<Cm3OperationRelation>(),
+            ExtractionConfidence: 0.90,
+            ReviewFlags: Array.Empty<string>(),
+            SourceTitleText: "左上肢神经血管探查术");
+
+        var nvRes = await matcher.MatchAsync(new Cm3IndexMatchRequest(
+            nvExploreFact,
+            [new Cm3OperationEvidence("ev-nv1", "op-nv-exp", "s-bcs-1", "action", "行左乳腺癌保乳术+左上肢神经血管探查术", 0, 19, "Utf16CodeUnit", "手术经过", Cm3EvidenceVerification.Verified, Cm3EvidenceRole.DirectExecution)],
+            snapshot,
+            CoPerformedSessionFacts: [bcsFact]));
+
+        nvRes.Status.Should().Be(Cm3MatchStatus.ReviewRequired);
+        nvRes.Candidates.Should().BeEmpty();
+        nvRes.ReviewReasons.Should().Contain(r => r.StartsWith("TitleBodyDiscrepancy:", StringComparison.Ordinal));
     }
 }

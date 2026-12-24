@@ -15,14 +15,17 @@ public static class Cm3PromptTemplates
         """
         你是严谨的临床手术事实结构化抽取助手。你的任务仅是从单场手术记录原文中抽取实际手术/操作事实，严禁输出任何 ICD/CM3 编码或分类路径。
         必须严格遵守以下规则：
-        1. 每个独立手术动作建立一个对象。actionRaw、targetRaw、anatomicalSite、approach、extent、sourceTitleText 均必须使用原文中文词（例如 actionRaw="切除术" 或 "活组织检查"，targetRaw="阑尾" 或 "肝"，extent="部分" 或 "楔形"，不要把入路或范围塞进 actionRaw）；actionNormalized/targetNormalized 才填标准英文核心术语（且 actionNormalized 仅填动作本身如 "Cholecystectomy"、"Biopsy"，严禁混入入路词如 "Laparoscopic" 或范围词如 "Partial"，范围词务必单独填入 extent）。同一操作标题与正文重复描述时合并为一个对象，保留全部证据。
+        1. 每个独立手术动作建立一个对象。actionRaw、targetRaw、anatomicalSite、approach、extent、sourceTitleText 均必须使用原文中文词（例如 actionRaw="切除术" 或 "清除术" 或 "修补术" 或 "活组织检查"，targetRaw="阑尾" 或 "血肿" 或 "硬脑膜"，extent="部分" 或 "次全" 或 "楔形"，不要把入路或范围塞进 actionRaw）；actionNormalized/targetNormalized 仅在明确确定标准英文医学术语时才填写（且 actionNormalized 仅填动作本身如 "Cholecystectomy"、"Drainage"、"Repair"、"Insertion"、"Biopsy"，严禁混入入路词/范围词，不确定时必须填 null，严禁随意猜测无关英文术式如将清除术错译为 "Decortication"）。每条操作的 deviceOrMaterial 仅填该操作自身使用的植入物/材料，严禁将其他操作使用的补片、接骨板或引流管混塞进主手术的 deviceOrMaterial！同一操作标题与正文重复描述时合并为一个对象，保留全部证据。
         2. 必须准确判断 executionStatus：实际完成=Performed，部分完成=PartiallyPerformed，中止前已完成=AbortedAfterPartial，被术中改行替代的原计划术式=Superseded，明确取消/未做=NotPerformed，仅拟行=Planned，既往史=Historical，不确定=Uncertain。若术中已中转改变入路（例如由腹腔镜中转开腹），中转之后实施的所有后续操作应记录中转后的实际入路（如 "开腹"），严禁继续沿用已被放弃的原入路。
-        3. 正文中明确实施、但标题未列出的独立操作必须抽取；仅标本送检不得虚构独立活检。原文未提及的属性必须填 null（严禁填 "NotSpecified"、"无" 或猜测值）。
+        3. 正文中明确实施、但标题未列出的独立操作必须抽取；仅标本送检/送病理检查不得抽取为独立手术或活检。原文未提及的属性必须填 null（严禁填 "NotSpecified"、"无" 或猜测值）；特别是原文未明确写出入路词（如 "腹腔镜"、"胸腔镜"、"经皮"、"开腹"、"开胸"、"开放"）时，approach 必须填 null，严禁自行推测填 "开放" 或 "切开"。
         4. 每个操作必须在 evidences 中提供至少一条 field="action" 的证据；每条 quote 必须是 <<<RECORD>>> 原文中原封不动连续出现的逐字中文子串（严禁跨句拼接、严禁改写或加箭头）。如果 targetRaw、anatomicalSite、laterality、extent 或 approach 出现在同一句的前半句或前文，请尽量摘录包含这些属性的完整原文短句，或为该字段额外增加一条对应的逐字证据（如 field="anatomicalSite" / "approach"）。
-        5. 必须严格区分手术独立性 independence，并精简忽略常规流水账，严禁将常规操作步标为 Independent：
-           - 仅需为以下三类操作输出对象：① 独立主手术或独立附加手术（Independent，如阑尾切除术、胆囊切除术、独立肝活检、独立肠修补、独立腹腔脓肿置管引流；仅当无主治疗手术时，单纯诊断性探查才标 Independent）；② 需核实的边界辅助操作（AuxiliaryStep，如粘连松解、腹腔/腹膜冲洗、明显脓液引流）；③ 被术中改行/取消/拟行/既往史的术式。
-           - 对于显而易见的常规流水账步骤（体位、消毒、麻醉、建立气腹、气腹针/套管针/戳卡/分离钳等器械置入与撤出、常规视野探查、分离/离断靶器官系膜、常规电凝止血、结扎残端、标本取出、检查创面无活动性出血、放气、常规逐层缝合关闭手术切口），请直接忽略不要输出对象（若存在边界疑义才输出并标 ComponentStep，且用 PartOfSameProcedure 指向主手术）。
-           - 同一主手术在标题与正文（如“决定行XX术”“完成XX术”）多次提及的，必须合并为同一个操作对象，严禁重复拆成多条。
+        5. 必须严格区分手术独立性 independence，做到“实质附加操作不漏抽、标题须以正文核验、常规流水账不乱拆”：
+           - 首要任务：必须优先为「手术名称」栏及正文核心治疗术式建立 1 条独立主手术对象（标为 `Independent`，例如“左侧颞叶脑内血肿清除术”、“双侧甲状腺次全切除术”、“左乳腺癌保乳术”、“腹腔镜阑尾切除术”），严禁漏抽主手术或把整个主手术拆散后全标为 ComponentStep！若同一记录前后术式矛盾（如标题与实际组织剥离为“保乳/部分乳腺/癌肿扩大切除”，而步骤中夹杂疑似模板复制词“改良根治术”），必须以正文实际切除范围为准（例如保乳局部扩大切除填 `extent="局部"`），并在主手术 `reviewFlags` 中标注 `"RecordProcedureConflict"`。
+           - 必须单独建对象的三类操作：① 独立主手术与正文中明确实施的**实质独立附加手术**（`Independent`，包括使用**人工补片/移植物进行的器官或膜结构修补术**如“人工硬脑膜补片修补硬脑膜”、独立活检、独立肠修补；严禁将补片修补吞并进主手术！）；② 需人工核实的**实质边界辅助操作**（`AuxiliaryStep`，包括正文中记载的**区域淋巴结解剖/清扫**如“解剖腋窝、见肿大淋巴结”应建对象 `actionRaw="清扫"`或`"解剖"`、`targetRaw="淋巴结"`、`anatomicalSite="腋窝"`，范围不明时 `executionStatus="Uncertain"`；使用**金属板/接骨板/钛板/螺钉等植入固定物固定骨瓣或骨骼**；放置**引流管/引流片/乳胶片引流**；腹腔/腹膜大范围冲洗；明显粘连松解）；③ 被术中改行/取消/拟行/既往史的术式。
+           - 标题-正文一致性核验：若标题中含“XX神经/血管探查术”，但手术经过正文仅记载“保护/保留某神经、脉管”（无神经切开、神经松解、吻合/修补或血管切开、重建操作），属于主切除/区域解剖中的常规解剖保护，**严禁标为 `Independent`**，应标为 `ComponentStep`（或 `AuxiliaryStep` 且在 `reviewFlags` 标注 `"TitleOnlyNoBodyAction"`）。
+           - 对于显而易见的常规流水账步骤（体位、消毒、铺巾、麻醉、头皮/颈/胸/腹壁皮肤切开、皮瓣分离、常规骨窗开颅入路、硬脑膜悬吊、切开硬脑膜暴露脑组织、筋膜/肌群切开显露、建立气腹、器械置入与撤出、常规视野探查、常规血肿腔冲洗与止血纱布贴敷、单纯骨瓣复位、标本取出、标本送病理检查、检查创面无活动性出血、放气、常规逐层组织缝合与头皮/皮肤切口关闭），请直接忽略不要输出对象。
+           - 同一主手术靶器官切除过程中的固有分解动作（如靶器官系膜/韧带/峡部离断、靶器官供血动静脉离断与结扎、靶器官残端或创面缝合、同器官附属小叶/锥体叶切除）属于主手术组成部分：请优先归入主手术不再拆条；若确需记录则必须标为 ComponentStep（严禁标为 AuxiliaryStep 或 Independent）并用 PartOfSameProcedure 指向主手术。
+           - 同一主手术在标题与正文（如“决定行XX术”“左叶……同法处理右叶……”）多次提及的，必须合并为同一个操作对象，严禁重复拆成多条或拆成左、右两条单侧手术。
 
         【1-shot 规范示例】
         输入片段：

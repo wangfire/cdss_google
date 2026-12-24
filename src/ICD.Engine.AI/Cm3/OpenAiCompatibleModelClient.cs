@@ -35,7 +35,7 @@ public sealed class OpenAiCompatibleModelClient : IPrivateModelClient, IDisposab
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _ownsHttpClient = httpClient is null;
-        _httpClient = httpClient ?? new HttpClient();
+        _httpClient = httpClient ?? new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         _concurrencyGate = new SemaphoreSlim(Math.Max(1, _options.MaxConcurrency));
     }
 

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using ICD.Engine.Application.Cm3.Contracts;
 using ICD.Engine.Application.Cm3.Options;
 using ICD.Engine.Domain.Cm3.Models;
@@ -79,10 +80,77 @@ public sealed class Cm3OperationFactExtractor : ICm3OperationFactExtractor
 
                     if (hasSufficientGrounding)
                     {
-                        var attachedFacts = AttachRelations(grounded.Facts, aiResp.Relations);
+                        var attachedFacts = AttachRelations(grounded.Facts, aiResp.Relations).ToList();
+                        var sessionEvidences = grounded.Evidences.ToList();
+
+                        // 确定性防漏抽锚定：若本地 LLM 漏抽结构化「手术名称」行导致整场无任何已实施 Independent 主手术，
+                        // 且该标题未被 AI 判为 Superseded/NotPerformed/Planned，则经反查硬校验后补回该场次主手术。
+                        var hasPerformedIndependent = attachedFacts.Any(f =>
+                            f.Independence == Cm3Independence.Independent &&
+                            f.ExecutionStatus is Cm3ExecutionStatus.Performed
+                                or Cm3ExecutionStatus.PartiallyPerformed
+                                or Cm3ExecutionStatus.AbortedAfterPartial);
+
+                        if (!hasPerformedIndependent)
+                        {
+                            var hasBodyPerformedSteps = attachedFacts.Any(f =>
+                                f.ExecutionStatus is Cm3ExecutionStatus.Performed
+                                    or Cm3ExecutionStatus.PartiallyPerformed
+                                    or Cm3ExecutionStatus.AbortedAfterPartial);
+
+                            var titleDrafts = Cm3DeterministicFallbackExtractor.ExtractTitleOperationDrafts(
+                                recordText, session, hasCorroboratingBodyFacts: hasBodyPerformedSteps);
+
+                            if (titleDrafts.Count > 0)
+                            {
+                                var blockedTitleQuotes = attachedFacts
+                                    .Where(f => f.ExecutionStatus is Cm3ExecutionStatus.Superseded
+                                        or Cm3ExecutionStatus.NotPerformed
+                                        or Cm3ExecutionStatus.Planned)
+                                    .Select(f => f.SourceTitleText)
+                                    .Where(s => !string.IsNullOrWhiteSpace(s))
+                                    .ToHashSet(StringComparer.Ordinal);
+
+                                var filteredDrafts = titleDrafts
+                                    .Where(d => string.IsNullOrWhiteSpace(d.SourceTitleText) ||
+                                                !blockedTitleQuotes.Contains(d.SourceTitleText))
+                                    .ToArray();
+
+                                if (filteredDrafts.Length > 0)
+                                {
+                                    var titleGrounded = _grounder.VerifyInSessions(recordText, [session], filteredDrafts);
+                                    if (titleGrounded.Facts.Count > 0)
+                                    {
+                                        // 避免 EvidenceId 与已有证据撞号
+                                        var evIdOffset = sessionEvidences.Count;
+                                        var idMap = new Dictionary<string, string>(StringComparer.Ordinal);
+                                        var remappedEvs = new List<Cm3OperationEvidence>(titleGrounded.Evidences.Count);
+                                        foreach (var ev in titleGrounded.Evidences)
+                                        {
+                                            var newId = $"ev-t{++evIdOffset:D4}";
+                                            idMap[ev.EvidenceId] = newId;
+                                            remappedEvs.Add(ev with { EvidenceId = newId });
+                                        }
+
+                                        var remappedFacts = titleGrounded.Facts.Select(f => f with
+                                        {
+                                            EvidenceIds = f.EvidenceIds.Select(id => idMap.GetValueOrDefault(id, id)).ToArray()
+                                        }).ToArray();
+
+                                        attachedFacts.InsertRange(0, remappedFacts);
+                                        sessionEvidences.InsertRange(0, remappedEvs);
+                                    }
+                                }
+                            }
+                        }
+
+                        // 确定性同场文书术式冲突检测 + 区域淋巴结解剖防漏抽兜底（纯通用，绝不针对单一病例硬编码）
+                        AnnotateSameSessionProcedureConflicts(sessionSlice, attachedFacts);
+                        TryRecoverOmittedRegionalLymphNodeStep(recordText, session, sessionSlice, attachedFacts, sessionEvidences);
+
                         allFacts.AddRange(attachedFacts);
-                        allEvidences.AddRange(grounded.Evidences);
-                        allRelations.AddRange(FilterValidRelations(aiResp.Relations, grounded.Facts));
+                        allEvidences.AddRange(sessionEvidences);
+                        allRelations.AddRange(FilterValidRelations(aiResp.Relations, attachedFacts));
                         totalRejected += grounded.RejectedUnverifiedQuoteCount;
                         groundingRates.Add(grounded.EvidenceGroundingRate);
                         continue;
@@ -123,6 +191,125 @@ public sealed class Cm3OperationFactExtractor : ICm3OperationFactExtractor
             RejectedUnverifiedQuoteCount: totalRejected,
             AiDegraded: aiDegraded,
             DegradeReason: degradeReason);
+    }
+
+    private static readonly Regex RegionalLymphDissectionCueRegex = new(
+        @"(?<phrase>(?:解剖|清扫)(?:左侧?|右侧?|双侧?)?(?<region>腋窝|腹股沟|颈部|盆腔|纵隔))",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// 纯通用同场文书术式矛盾检测：若同一场次同时出现局部/保乳范围词与改良根治/全切范围词且无中转/改行说明，
+    /// 在主手术事实的 ReviewFlags 中附加显式矛盾复核标记，提示编码员以实际切除范围核验（防范模板复制错误）。
+    /// </summary>
+    private static void AnnotateSameSessionProcedureConflicts(string sessionSlice, List<Cm3OperationFact> facts)
+    {
+        if (facts.Count == 0 || string.IsNullOrWhiteSpace(sessionSlice)) return;
+
+        var hasConservingOrPartial =
+            sessionSlice.Contains("保乳", StringComparison.Ordinal) ||
+            sessionSlice.Contains("局部切除", StringComparison.Ordinal) ||
+            sessionSlice.Contains("部分乳腺", StringComparison.Ordinal);
+
+        var hasModifiedRadicalOrTotal =
+            sessionSlice.Contains("改良根治", StringComparison.Ordinal) ||
+            sessionSlice.Contains("根治性全切", StringComparison.Ordinal);
+
+        var hasConversionCue =
+            sessionSlice.Contains("改行", StringComparison.Ordinal) ||
+            sessionSlice.Contains("改为", StringComparison.Ordinal) ||
+            sessionSlice.Contains("中转", StringComparison.Ordinal);
+
+        if (!hasConservingOrPartial || !hasModifiedRadicalOrTotal || hasConversionCue)
+            return;
+
+        const string conflictFlag = "RecordProcedureConflict:同场文书同时出现保乳/局部切除与改良根治表述，请以实际切除范围核验（疑似模板复制冲突）";
+        for (var i = 0; i < facts.Count; i++)
+        {
+            var f = facts[i];
+            if (f.Independence != Cm3Independence.Independent) continue;
+            if (f.ExecutionStatus is not (Cm3ExecutionStatus.Performed or Cm3ExecutionStatus.PartiallyPerformed or Cm3ExecutionStatus.AbortedAfterPartial))
+                continue;
+            if (f.ReviewFlags.Contains(conflictFlag, StringComparer.Ordinal)) continue;
+            facts[i] = f with { ReviewFlags = f.ReviewFlags.Append(conflictFlag).ToArray() };
+        }
+    }
+
+    /// <summary>
+    /// 纯通用区域淋巴结解剖/清扫防漏抽补全：当正文明确记载区域解剖（如“解剖腋窝”）且伴随“淋巴结”所见，
+    /// 而 AI 漏抽了该区域淋巴结操作时，经 Cm3EvidenceGrounder 严格逐字反查后补出一条待核实 AuxiliaryStep 事实。
+    /// </summary>
+    private void TryRecoverOmittedRegionalLymphNodeStep(
+        string fullRecordText,
+        Cm3SessionSegment session,
+        string sessionSlice,
+        List<Cm3OperationFact> attachedFacts,
+        List<Cm3OperationEvidence> sessionEvidences)
+    {
+        if (string.IsNullOrWhiteSpace(sessionSlice) || !sessionSlice.Contains("淋巴结", StringComparison.Ordinal))
+            return;
+
+        var match = RegionalLymphDissectionCueRegex.Match(sessionSlice);
+        if (!match.Success) return;
+
+        var region = match.Groups["region"].Value;
+        var phrase = match.Groups["phrase"].Value;
+
+        var alreadyExtracted = attachedFacts.Any(f =>
+            (f.Target?.Raw?.Contains("淋巴", StringComparison.Ordinal) ?? false) ||
+            (f.AnatomicalSite?.Contains("淋巴", StringComparison.Ordinal) ?? false) ||
+            (f.AnatomicalSite?.Contains(region, StringComparison.Ordinal) ?? false) ||
+            (f.Target?.Raw?.Contains(region, StringComparison.Ordinal) ?? false));
+        if (alreadyExtracted) return;
+
+        var hasRadicalCue = sessionSlice.Contains("清扫", StringComparison.Ordinal) &&
+                            sessionSlice.Contains(region, StringComparison.Ordinal);
+
+        var draft = new Cm3OperationDraft(
+            DraftId: $"{session.SessionId}-lymph-001",
+            SessionId: session.SessionId,
+            Action: new(hasRadicalCue ? "清扫" : "解剖", "Excision"),
+            Target: new("淋巴结", "Lymph node"),
+            AnatomicalSite: region,
+            Subsite: null,
+            Laterality: phrase.Contains('左')
+                ? Cm3Laterality.Left
+                : phrase.Contains('右')
+                    ? Cm3Laterality.Right
+                    : Cm3Laterality.Unspecified,
+            AnatomicalLayer: null,
+            Approach: null,
+            Extent: null,
+            DeviceOrMaterial: Array.Empty<string>(),
+            ExecutionStatus: Cm3ExecutionStatus.Uncertain,
+            Independence: Cm3Independence.AuxiliaryStep,
+            TemporalScope: Cm3TemporalScope.CurrentProcedure,
+            EvidenceDrafts:
+            [
+                new("action", phrase, "手术经过", Cm3EvidenceRole.DirectExecution),
+                new("target", "淋巴结", "手术经过", Cm3EvidenceRole.DirectAttribute)
+            ],
+            ExtractionConfidence: 0.78,
+            ReviewFlags: ["ScopeUncertain:正文记载区域解剖及淋巴结所见但未明示切除或清扫范围，请核实系单纯淋巴结切除或系统性根治清扫"]);
+
+        var grounded = _grounder.VerifyInSessions(fullRecordText, [session], [draft]);
+        if (grounded.Facts.Count == 0) return;
+
+        var evOffset = sessionEvidences.Count;
+        var idMap = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var ev in grounded.Evidences)
+        {
+            var newId = $"ev-l{++evOffset:D4}";
+            idMap[ev.EvidenceId] = newId;
+            sessionEvidences.Add(ev with { EvidenceId = newId });
+        }
+
+        foreach (var f in grounded.Facts)
+        {
+            attachedFacts.Add(f with
+            {
+                EvidenceIds = f.EvidenceIds.Select(id => idMap.GetValueOrDefault(id, id)).ToArray()
+            });
+        }
     }
 
     private static IReadOnlyList<Cm3OperationFact> AttachRelations(

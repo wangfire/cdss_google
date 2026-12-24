@@ -21,7 +21,8 @@ public static class Cm3ResultGrader
         Cm3OmitCodeDecision omitDecision,
         Cm3Options options,
         bool aiDegraded,
-        Cm3DegradeReason? degradeReason)
+        Cm3DegradeReason? degradeReason,
+        string? routineStepGuardReason = null)
     {
         ArgumentNullException.ThrowIfNull(fact);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -66,10 +67,12 @@ public static class Cm3ResultGrader
                 DegradeReason: degradeReason);
         }
 
-        // 1b. 主手术常规组成步骤闸门（ComponentStep 不单独编码，避免将关腹缝合/电凝止血/系膜离断/常规视野探查误推独立手术码）
-        if (fact.Independence == Cm3Independence.ComponentStep)
+        // 1b. 主手术常规组成步骤 / 同场常规非编码步骤护栏（不单独编码，避免将关腹/皮内缝合、标本送检、同器官血管结扎与创面缝合误推独立手术码）
+        if (fact.Independence == Cm3Independence.ComponentStep || !string.IsNullOrWhiteSpace(routineStepGuardReason))
         {
-            reviewReasons.Add("ComponentStep:属于主手术常规组成步骤，不单独编码");
+            reviewReasons.Add(!string.IsNullOrWhiteSpace(routineStepGuardReason)
+                ? routineStepGuardReason
+                : "ComponentStep:属于主手术常规组成步骤，不单独编码");
             return new Cm3MatchResult(
                 FactId: fact.FactId,
                 KnowledgeVersionId: snapshot.Version.VersionId,
@@ -260,6 +263,15 @@ public static class Cm3ResultGrader
                     break;
                 }
 
+                // 规则 1b：同祖先分支下，特指解剖部位后再加同语义修饰的更深路径（如 ...->腋的->根治 40.51）
+                // 严格支配跳过部位直接落泛修饰的未特指码（如 ...->根治性 40.50）
+                if (other.CodeAssessment.IsApprovedForExactMatch &&
+                    IsSameParentSpecializedOverGenericModifier(candidate.PathEvidence, other.PathEvidence))
+                {
+                    dominated = true;
+                    break;
+                }
+
                 // 规则 2：单一事实内已验证证据集合严格真超集支配（且支配方无缺失、码已核准、编码不同）
                 // 注意：同码异路不抑制（保留全路径）；证据集相等或互不包含的互斥码绝不抑制（保留 MultiCandidate）
                 if (!string.Equals(other.CodeAssessment.CodeExpression, candidate.CodeAssessment.CodeExpression, StringComparison.Ordinal) &&
@@ -285,6 +297,35 @@ public static class Cm3ResultGrader
             if (prefix[i] != full[i]) return false;
         }
         return true;
+    }
+
+    private static bool IsSameParentSpecializedOverGenericModifier(Cm3PathEvidence genericCand, Cm3PathEvidence specializedOther)
+    {
+        var gIds = genericCand.SourceNodeIds;
+        var sIds = specializedOther.SourceNodeIds;
+        if (gIds.Count < 2 || sIds.Count <= gIds.Count) return false;
+
+        // 要求 genericCand 的父链（除终末节点外）是 specializedOther 的严格前缀
+        var parentLen = gIds.Count - 1;
+        for (var i = 0; i < parentLen; i++)
+        {
+            if (gIds[i] != sIds[i]) return false;
+        }
+
+        // 比较双方终末节点的纯修饰词干（如 “根治性” vs “根治”、“部分的” vs “部分”）
+        var gLeaf = NormalizeModifierStem(genericCand.FullIndexPath[^1]);
+        var sLeaf = NormalizeModifierStem(specializedOther.FullIndexPath[^1]);
+        return gLeaf.Length >= 2 && string.Equals(gLeaf, sLeaf, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeModifierStem(string segment)
+    {
+        var s = segment.Trim();
+        var parenIdx = s.IndexOfAny(['（', '(']);
+        if (parenIdx > 0) s = s[..parenIdx].Trim();
+        if (s.Length >= 3 && s.EndsWith('的')) s = s[..^1];
+        if (s.Length >= 3 && s.EndsWith('性')) s = s[..^1];
+        return s.Trim();
     }
 
     private static List<Cm3CodeCandidate> GroupByCodeExpression(List<Cm3CodedPathHit> hits, int maxPathsPerCode)

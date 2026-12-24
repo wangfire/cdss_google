@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Text.RegularExpressions;
+using ICD.Engine.Application.Cm3.Contracts;
 using ICD.Engine.Application.Cm3.Options;
 using ICD.Engine.Domain.Cm3.Models;
 using ICD.Engine.Matching.Cm3.CodeExpression;
@@ -43,6 +44,25 @@ public sealed class Cm3IndexTreeTraverser
     private static readonly Regex TrailingCodeOrDirectiveRegex = new(
         @"(?:[-‐–—―－(（\s]*(?:另见|参见|见|省略编码|不予编码|另编码|另加编码).*|\s*[0-9]{2}\.[0-9]{1,2}.*)\z",
         RegexOptions.CultureInvariant);
+    private static readonly Regex TrailingEnglishDirectiveRegex = new(
+        @"(?i)(?:[-‐–—―－(（:;,.\s]+(?:see\s+also|see|omit\s+code|code\s+also)\b.*)\z",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex TrailingResidualTagRegex = new(
+        @"(?:\s+|[,，]\s*)(?:NEC|NOS)\s*\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex EponymAsciiTokenRegex = new(
+        @"[A-Za-z]{3,}(?:-[A-Za-z]{2,})*",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex TotalExtentCueRegex = new(
+        @"(?<![次不非])全切",
+        RegexOptions.CultureInvariant);
+
+    private static readonly string[] ActionNounSuffixes =
+    [
+        "活组织检查", "切除术", "切开术", "修补术", "造口术", "成形术", "固定术", "缝合术",
+        "吻合术", "松解术", "移植术", "探查术", "引流术", "清除术", "摘除术", "剥离术",
+        "切除", "切开", "修补", "造口", "成形", "固定", "缝合", "吻合", "松解", "移植", "探查", "引流", "手术", "术"
+    ];
 
     private static readonly FrozenSet<string> StructuralBridgeSegments = new[]
     {
@@ -72,7 +92,8 @@ public sealed class Cm3IndexTreeTraverser
         Cm3ReferralGraph referralGraph,
         IReadOnlyList<Cm3RecallEntry> recallEntries,
         Cm3Options options,
-        IReadOnlyList<Cm3OperationFact>? coPerformedSessionFacts = null)
+        IReadOnlyList<Cm3OperationFact>? coPerformedSessionFacts = null,
+        ICm3TerminologyAliasStore? aliasStore = null)
     {
         ArgumentNullException.ThrowIfNull(fact);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -84,7 +105,7 @@ public sealed class Cm3IndexTreeTraverser
         var maxBranches = Math.Max(1, options.MaxBranchesPerFact);
         var maxReferralDepth = Math.Max(0, options.MaxReferralDepth);
 
-        var factProfile = BuildFactAttributeProfile(fact, verifiedEvidences, coPerformedSessionFacts);
+        var factProfile = BuildFactAttributeProfile(fact, verifiedEvidences, coPerformedSessionFacts, aliasStore);
         var codedHits = new List<Cm3CodedPathHit>();
         var partialPaths = new List<Cm3PathEvidence>();
         var omitHits = new List<Cm3OmitCodeHit>();
@@ -158,6 +179,64 @@ public sealed class Cm3IndexTreeTraverser
             {
                 if (edge.ParseStatus != Cm3DirectiveParseStatus.Resolved || !edge.TargetNodeId.HasValue)
                 {
+                    // 纯通用支持 CM3 “见/另见 <主导词>, 按部位” 泛转引：仅当事实有明确解剖部位时，跳转至目标主导词根节点继续沿树按部位匹配
+                    var hasAnatomyEvidence = factProfile.Tokens.Any(t => t.Field is "target" or "anatomicalSite" or "subsite");
+                    if (hasAnatomyEvidence &&
+                        edge.ParseStatus == Cm3DirectiveParseStatus.Unresolved &&
+                        referralGraph.TryGetBySiteTargetRoots(edge, out var bySiteRoots))
+                    {
+                        var edgeKeyBySite = (edge.FromNodeId, edge.EdgeSeq);
+                        if (!state.VisitedReferralEdgeKeys.Contains(edgeKeyBySite))
+                        {
+                            var nextDepthBySite = state.ReferralDepth + 1;
+                            if (nextDepthBySite > maxReferralDepth)
+                            {
+                                MarkIncomplete($"按部位转引深度达到上限 MaxReferralDepth={maxReferralDepth}（节点 {node.NodeId}）");
+                                continue;
+                            }
+
+                            foreach (var bySiteRootId in bySiteRoots)
+                            {
+                                if (expandedBranches >= maxBranches)
+                                {
+                                    MarkIncomplete($"分支扩展数达到上限 MaxBranchesPerFact={maxBranches}");
+                                    break;
+                                }
+                                if (!snapshot.NodesById.ContainsKey(bySiteRootId)) continue;
+                                var rootAncestors = snapshot.GetAncestorPath(bySiteRootId);
+                                if (rootAncestors.IsEmpty) continue;
+
+                                var resolvedBySiteEdge = edge with
+                                {
+                                    ParseStatus = Cm3DirectiveParseStatus.Resolved,
+                                    TargetNodeId = bySiteRootId,
+                                    CandidateTargetNodeIds = bySiteRoots
+                                };
+                                var bySiteSteps = BuildTargetStepsAfterReferral(rootAncestors, resolvedBySiteEdge, factProfile, snapshot);
+                                if (bySiteSteps is null) continue;
+
+                                var combinedStepsBySite = state.Steps.AddRange(bySiteSteps.Value);
+                                var combinedReferralsBySite = state.ReferralEdges.Add(resolvedBySiteEdge);
+                                var nextVisitedBySite = state.VisitedReferralEdgeKeys.Add(edgeKeyBySite);
+                                var stateKeyBySite = $"{bySiteRootId}|{nextDepthBySite}|{string.Join(',', combinedReferralsBySite.Select(r => $"{r.FromNodeId}:{r.EdgeSeq}:{r.TargetNodeId}"))}";
+
+                                if (seenStateKeys.Add(stateKeyBySite))
+                                {
+                                    maxDepthReached = Math.Max(maxDepthReached, nextDepthBySite);
+                                    expandedBranches++;
+                                    queue.Enqueue(new TraversalState(
+                                        CurrentNodeId: bySiteRootId,
+                                        Steps: combinedStepsBySite,
+                                        ReferralEdges: combinedReferralsBySite,
+                                        VisitedReferralEdgeKeys: nextVisitedBySite,
+                                        ReferralDepth: nextDepthBySite,
+                                        PassedOmitNodeId: passedOmitId));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
                     unresolvedReferrals.TryAdd((edge.FromNodeId, edge.EdgeSeq), edge);
                     continue;
                 }
@@ -323,6 +402,11 @@ public sealed class Cm3IndexTreeTraverser
 
                 // 复合主导词带码节点防假阳性（如 “冲洗,阴道 96.44”、“缝合,凯利-斯托克尔 59.3”）：逗号后的特指限定段必须有事实证据覆盖
                 var missingQualifier = CheckCompoundRootQualifiers(node, profile);
+
+                // 受控 LLM 闭集对齐入口越界保护：拦截原文未提及的前置解剖限定字（如 环甲状腺切除术）与专名术式（如 Sistrunk 手术）
+                if (missingQualifier is null && entry.SourceKind == Cm3MatchSourceKind.ClosedSetAlignment)
+                    missingQualifier = CheckClosedSetEntryCompatibility(node, profile);
+
                 builder.Add(new Cm3PathStep(
                     NodeId: node.NodeId,
                     ExcelRow: node.ExcelRow,
@@ -376,6 +460,74 @@ public sealed class Cm3IndexTreeTraverser
         return missingParts.Count > 0
             ? $"缺少复合主导词限定条件：{string.Join("、", missingParts)}"
             : null;
+    }
+
+    private static string? CheckClosedSetEntryCompatibility(Cm3KnowledgeNode node, FactAttributeProfile profile)
+    {
+        var cleanZh = CleanSegment(node.PathSegment);
+        if (string.IsNullOrWhiteSpace(cleanZh)) return null;
+
+        // 1. 专有名词术式防越界（如 Sistrunk 手术、Kelly-Stoeckel 手术、Whipple 手术）：
+        // 若节点中文段包含英文专名（排除 NEC/NOS），事实文本中必须提及该专名
+        foreach (Match m in EponymAsciiTokenRegex.Matches(cleanZh))
+        {
+            var eponym = m.Value;
+            if (eponym.Equals("NEC", StringComparison.OrdinalIgnoreCase) ||
+                eponym.Equals("NOS", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var mentioned = profile.Tokens.Any(t => t.Text.Contains(eponym, StringComparison.OrdinalIgnoreCase));
+            if (!mentioned)
+                return $"闭集对齐专名术式未在原文提及：{eponym}（节点：{node.PathSegment}）";
+        }
+
+        // 1b. 闭集入口含括号/正文未提及的“根治 / radical”限定词保护（例如事实为保乳/局部切除，严禁闭集强落 #12001 乳腺部分切除术（根治））
+        if ((node.PathSegment.Contains("根治", StringComparison.Ordinal) ||
+             node.RawEnglish.Contains("radical", StringComparison.OrdinalIgnoreCase)) &&
+            !profile.Tokens.Any(t =>
+                t.Text.Contains("根治", StringComparison.Ordinal) ||
+                t.Text.Contains("radical", StringComparison.OrdinalIgnoreCase)))
+        {
+            return $"闭集对齐入口含原文未提及的根治限定词（节点：{node.PathSegment}）";
+        }
+
+        // 2. 前置解剖/方式限定字防越界（如事实器官为“甲状腺”，闭集节点却是“环甲状腺切除术”或“偏侧甲状腺切除术”）：
+        // 剥离节点末尾动作名词得到节点解剖前缀，若它包含事实解剖词但前置多出了原文未提及的陌生限定字，则拦截落码
+        var nodePrefix = StripActionNounSuffix(cleanZh);
+        if (nodePrefix.Length >= 3)
+        {
+            var anatomyTokens = profile.Tokens
+                .Where(t => t.Field is "target" or "anatomicalSite" or "subsite" && t.Text.Length >= 2)
+                .Select(t => t.Text.TrimStart('左', '右', '双', '单', '两', '患', '对', '同'))
+                .Where(t => t.Length >= 2)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+
+            foreach (var anat in anatomyTokens)
+            {
+                if (nodePrefix.Length > anat.Length &&
+                    nodePrefix.EndsWith(anat, StringComparison.Ordinal))
+                {
+                    var extraPrefix = nodePrefix[..^anat.Length].Trim();
+                    if (!string.IsNullOrEmpty(extraPrefix) &&
+                        !profile.Tokens.Any(t => t.Text.Contains(extraPrefix, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return $"闭集对齐入口含原文未提及的前置限定词：{extraPrefix}（节点：{node.PathSegment}）";
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string StripActionNounSuffix(string text)
+    {
+        foreach (var suffix in ActionNounSuffixes)
+        {
+            if (text.EndsWith(suffix, StringComparison.Ordinal) && text.Length > suffix.Length)
+                return text[..^suffix.Length].Trim();
+        }
+        return text;
     }
 
     private static ImmutableArray<Cm3PathStep>? BuildTargetStepsAfterReferral(
@@ -455,23 +607,29 @@ public sealed class Cm3IndexTreeTraverser
                 MissingCondition: null);
         }
 
-        // 3. 检查中文核心词（含逗号分段，如 "移植或植入"）或英文主词是否被已验证的事实属性证据覆盖
-        var zhParts = SplitAlternatives(cleanZh);
-        var enParts = SplitAlternatives(cleanEn);
+        // 3. 检查中文核心词（“或”/“/”为 OR；中文逗号分隔的不同限定段如“骨,开放性”“钳,颅骨”必须全满足 AND，同词干如“脑,脑的”自动去重）
+        // 或英文主词是否被已验证的事实属性证据覆盖
+        var zhMatch = EvaluateChineseSegmentMatch(cleanZh, cleanEn, profile);
 
-        var matchedEvidences = new List<string>();
-        var bestSource = Cm3MatchSourceKind.DirectEvidence;
+        var matchedEvidences = new List<string>(zhMatch.EvidenceIds);
+        var bestSource = zhMatch.BestSource;
 
-        foreach (var token in profile.Tokens)
+        // 仅当中文节点不是多段复合限定（如 “钳,颅骨” / “骨,开放性”）时，才允许英文单段同义词回退，防止用英文逗号 OR 绕过中文复合 AND 条件
+        if (matchedEvidences.Count == 0 && !zhMatch.IsMultiPartCompound && !string.IsNullOrWhiteSpace(cleanEn))
         {
-            var isAnatomyField = token.Field is "target" or "anatomicalSite" or "subsite";
-            var matched = zhParts.Any(p => MatchesTerm(p, token.Text, isAnatomyField)) ||
-                          (!string.IsNullOrEmpty(token.Text) && enParts.Any(p => MatchesEnglishTerm(p, token.Text)));
-
-            if (matched)
+            var enParts = SplitAlternatives(cleanEn);
+            var isDeviceNode = IsDeviceOrMaterialNode(cleanZh, cleanEn);
+            foreach (var token in profile.Tokens)
             {
-                matchedEvidences.AddRange(token.EvidenceIds);
-                if (token.IsAlias) bestSource = Cm3MatchSourceKind.ApprovedAlias;
+                if (string.Equals(token.Field, "deviceOrMaterial", StringComparison.OrdinalIgnoreCase) && !isDeviceNode)
+                {
+                    if (!enParts.Any(p => MatchesEnglishTerm(p, token.Text))) continue;
+                }
+                if (!string.IsNullOrEmpty(token.Text) && enParts.Any(p => MatchesEnglishTerm(p, token.Text)))
+                {
+                    matchedEvidences.AddRange(token.EvidenceIds);
+                    if (token.IsAlias) bestSource = Cm3MatchSourceKind.ApprovedAlias;
+                }
             }
         }
 
@@ -597,11 +755,13 @@ public sealed class Cm3IndexTreeTraverser
         {
             if (b.Length == 1 && string.Equals(a, b, StringComparison.Ordinal)) return true;
 
-            // 仅限解剖定位字段（target/anatomicalSite/subsite）：支持中文“器官+亚部位”或“方位+器官+亚部位”下位包含（如“肝脏右叶”→“肝”、“右肺上叶”→“肺”、“左肾下极”→“肾”）
+            // 仅限解剖定位字段（target/anatomicalSite/subsite）：支持中文“器官+亚部位”或“方位+器官+亚部位”下位包含（如“肝脏右叶”→“肝”、“右肺上叶”→“肺”、“左肾下极”→“肾”），
+            // 但严禁将独立的包膜/腔隙/血管/神经/管腔结构（如“脑膜”、“心包”、“腹膜”、“肾动脉”、“脑室”）误判为单字实质脏器！
             if (isAnatomyField && b.Length >= 2 && IsSingleCharAnatomyRoot(a[0]))
             {
                 var stripped = b.TrimStart('左', '右', '双', '单', '上', '下', '前', '后', '内', '外');
-                if (stripped.Length >= 1 && stripped[0] == a[0])
+                if (stripped.Length >= 1 && stripped[0] == a[0] &&
+                    !(stripped.Length >= 2 && IsDistinctNonParenchymaSuffix(stripped[1])))
                     return true;
             }
         }
@@ -611,6 +771,83 @@ public sealed class Cm3IndexTreeTraverser
 
     private static bool IsSingleCharAnatomyRoot(char ch) =>
         ch is '肝' or '胆' or '胰' or '脾' or '胃' or '肠' or '肺' or '心' or '肾' or '脑' or '骨' or '皮' or '眼' or '耳' or '鼻' or '喉' or '舌' or '唇' or '手' or '足' or '腕' or '踝' or '膝' or '髋' or '肩' or '肘' or '颈' or '胸' or '腹' or '盆' or '椎' or '肋';
+
+    private static bool IsDistinctNonParenchymaSuffix(char nextChar) =>
+        nextChar is '膜' or '包' or '腔' or '室' or '动' or '静' or '血' or '神' or '淋' or '管' or '道' or '囊' or '周' or '瓣';
+
+    private static (List<string> EvidenceIds, Cm3MatchSourceKind BestSource, bool IsMultiPartCompound) EvaluateChineseSegmentMatch(
+        string cleanZh,
+        string cleanEn,
+        FactAttributeProfile profile)
+    {
+        if (string.IsNullOrWhiteSpace(cleanZh))
+            return (new List<string>(), Cm3MatchSourceKind.DirectEvidence, false);
+
+        var isDeviceNode = IsDeviceOrMaterialNode(cleanZh, cleanEn);
+
+        // 先按中文逗号拆分为复合限定子句（如 "骨,开放性"、"钳,颅骨"），去除词干完全重复的同义写法（如 "脑,脑的" -> ["脑"]）
+        var rawCommaParts = cleanZh
+            .Split([',', '，'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(p => !string.IsNullOrWhiteSpace(p) && !ResidualModifiers.Contains(p) && !StructuralBridgeSegments.Contains(p))
+            .ToArray();
+
+        if (rawCommaParts.Length == 0)
+            return (new List<string>(), Cm3MatchSourceKind.DirectEvidence, false);
+
+        var distinctRequiredGroups = new List<string>();
+        var seenStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in rawCommaParts)
+        {
+            var stem = TrimZhFunctionalSuffix(part);
+            if (stem.Length == 2 && stem.EndsWith('的')) stem = stem[..1];
+            if (seenStems.Add(stem))
+                distinctRequiredGroups.Add(part);
+        }
+
+        var isMultiPartCompound = distinctRequiredGroups.Count >= 2;
+        var collectedEvidences = new List<string>();
+        var bestSource = Cm3MatchSourceKind.DirectEvidence;
+
+        // 每个去重后的逗号限定段必须全部被事实证据覆盖（AND）；段内的 “或” / “/” / “、” 保持 OR 语义
+        foreach (var group in distinctRequiredGroups)
+        {
+            var orBranches = group
+                .Split(["或", "/", "、"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .ToArray();
+
+            var groupMatched = false;
+            foreach (var token in profile.Tokens)
+            {
+                if (string.Equals(token.Field, "deviceOrMaterial", StringComparison.OrdinalIgnoreCase) && !isDeviceNode)
+                {
+                    if (!orBranches.Any(p => string.Equals(p, token.Text, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                }
+
+                var isAnatomyField = token.Field is "target" or "anatomicalSite" or "subsite";
+                if (orBranches.Any(p => MatchesTerm(p, token.Text, isAnatomyField)))
+                {
+                    groupMatched = true;
+                    collectedEvidences.AddRange(token.EvidenceIds);
+                    if (token.IsAlias) bestSource = Cm3MatchSourceKind.ApprovedAlias;
+                }
+            }
+
+            if (!groupMatched)
+                return (new List<string>(), Cm3MatchSourceKind.DirectEvidence, isMultiPartCompound);
+        }
+
+        return (collectedEvidences, bestSource, isMultiPartCompound);
+    }
+
+    private static bool IsDeviceOrMaterialNode(string cleanZh, string cleanEn)
+    {
+        string[] zhCues = ["金属板", "接骨板", "补片", "移植", "植入", "假体", "支架", "导管", "引流管", "螺钉", "钢丝", "网片", "瓣膜", "起搏器", "球囊", "电极", "装置", "器械", "管", "钉", "钳", "夹", "针", "框架", "塞", "泵"];
+        string[] enCues = ["plate", "graft", "implant", "prosthesis", "stent", "catheter", "tube", "mesh", "screw", "wire", "valve", "pacemaker", "balloon", "electrode", "device", "tongs", "frame", "pump", "shunt", "patch"];
+        return zhCues.Any(c => cleanZh.Contains(c, StringComparison.Ordinal)) ||
+               enCues.Any(c => cleanEn.Contains(c, StringComparison.OrdinalIgnoreCase));
+    }
 
     private static bool MatchesEnglishTerm(string nodeEnPart, string factToken)
     {
@@ -624,6 +861,8 @@ public sealed class Cm3IndexTreeTraverser
     private static bool ContainsWholeOrZh(string text, string keyword)
     {
         if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(keyword)) return false;
+        if (string.Equals(keyword, "全切", StringComparison.Ordinal))
+            return TotalExtentCueRegex.IsMatch(text);
         if (keyword.All(c => c < 128))
             return Regex.IsMatch(text, $@"\b{Regex.Escape(keyword)}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         return text.Contains(keyword, StringComparison.OrdinalIgnoreCase);
@@ -649,16 +888,36 @@ public sealed class Cm3IndexTreeTraverser
         var s = LeadingDashRegex.Replace(segment.Trim(), string.Empty);
         s = TrailingCodeOrDirectiveRegex.Replace(s, string.Empty);
         s = ParenRegex.Replace(s, string.Empty);
-        return s.Trim(' ', ',', '，', '、', ';', '；', '-', '―', '–');
+        s = s.Trim(' ', ',', '，', '、', ';', '；', '-', '―', '–');
+        // 剥离尾部独立 NEC/NOS，但若整个节点本身仅为 "NEC"/"NOS" 则保留以触发残余修饰核验
+        var stripped = StripTrailingResidualTagIfNonEmpty(s);
+        return stripped.Trim(' ', ',', '，', '、', ';', '；', '-', '―', '–');
     }
 
     private static string CleanEnglish(string rawEnglish)
     {
         if (string.IsNullOrWhiteSpace(rawEnglish)) return string.Empty;
         var s = LeadingDashRegex.Replace(rawEnglish.Trim(), string.Empty);
+        s = TrailingEnglishDirectiveRegex.Replace(s, string.Empty);
         s = TrailingCodeOrDirectiveRegex.Replace(s, string.Empty);
         s = ParenRegex.Replace(s, string.Empty);
-        return s.Trim(' ', ',', ';', '-');
+        s = s.Trim(' ', ',', ';', '-');
+        var stripped = StripTrailingResidualTagIfNonEmpty(s);
+        return stripped.Trim(' ', ',', ';', '-');
+    }
+
+    private static string StripTrailingResidualTagIfNonEmpty(string text)
+    {
+        var cur = text;
+        var prev = string.Empty;
+        while (!string.Equals(cur, prev, StringComparison.Ordinal))
+        {
+            prev = cur;
+            var next = TrailingResidualTagRegex.Replace(cur, string.Empty).Trim();
+            if (string.IsNullOrEmpty(next)) break;
+            cur = next;
+        }
+        return cur;
     }
 
     private static string[] SplitAlternatives(string cleaned)
@@ -732,7 +991,8 @@ public sealed class Cm3IndexTreeTraverser
     private static FactAttributeProfile BuildFactAttributeProfile(
         Cm3OperationFact fact,
         IReadOnlyList<Cm3OperationEvidence> verifiedEvidences,
-        IReadOnlyList<Cm3OperationFact>? coPerformedSessionFacts = null)
+        IReadOnlyList<Cm3OperationFact>? coPerformedSessionFacts = null,
+        ICm3TerminologyAliasStore? aliasStore = null)
     {
         var evByField = verifiedEvidences
             .Where(e => e.FactId == fact.FactId &&
@@ -789,17 +1049,41 @@ public sealed class Cm3IndexTreeTraverser
                 break;
         }
 
-        // 常见规范范围/入路英文补充（通用医学术语双语桥接，非单病例硬编码）
+        // 常见规范范围/入路中英双向桥接（通用医学术语双语桥接，非单病例硬编码）
+        void AddExtentAliases(string extentCue, string field)
+        {
+            if (string.IsNullOrWhiteSpace(extentCue)) return;
+            var ext = extentCue.Trim();
+            if (ext.Equals("Partial", StringComparison.OrdinalIgnoreCase) || ext.Contains("部分", StringComparison.Ordinal))
+            { AddToken("部分", field, isAlias: true); AddToken("partial", field, isAlias: true); }
+            if (ext.Equals("Subtotal", StringComparison.OrdinalIgnoreCase) || ext.Contains("次全", StringComparison.Ordinal))
+            { AddToken("次全", field, isAlias: true); AddToken("大部", field, isAlias: true); AddToken("subtotal", field, isAlias: true); }
+            if (ext.Contains("大部", StringComparison.Ordinal))
+            { AddToken("大部", field, isAlias: true); AddToken("subtotal", field, isAlias: true); AddToken("partial", field, isAlias: true); }
+            if (ext.Equals("Total", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals("Complete", StringComparison.OrdinalIgnoreCase) ||
+                ext.Contains("全部", StringComparison.Ordinal) ||
+                ext.Contains("完全", StringComparison.Ordinal) ||
+                TotalExtentCueRegex.IsMatch(ext))
+            { AddToken("全部", field, isAlias: true); AddToken("完全", field, isAlias: true); AddToken("total", field, isAlias: true); AddToken("complete", field, isAlias: true); }
+            if (ext.Equals("Local", StringComparison.OrdinalIgnoreCase) || ext.Contains("局部", StringComparison.Ordinal))
+            { AddToken("局部", field, isAlias: true); AddToken("local", field, isAlias: true); }
+            if (ext.Contains("楔形", StringComparison.Ordinal))
+                AddToken("wedge", field, isAlias: true);
+            if (ext.Contains("根治", StringComparison.Ordinal))
+                AddToken("radical", field, isAlias: true);
+        }
+
         if (!string.IsNullOrWhiteSpace(fact.Extent))
         {
-            var ext = fact.Extent.Trim();
-            if (ext.Equals("Partial", StringComparison.OrdinalIgnoreCase)) AddToken("部分", "extent");
-            else if (ext.Equals("Total", StringComparison.OrdinalIgnoreCase) || ext.Equals("Complete", StringComparison.OrdinalIgnoreCase))
-            { AddToken("全部", "extent"); AddToken("完全", "extent"); }
-            else if (ext.Equals("Subtotal", StringComparison.OrdinalIgnoreCase)) AddToken("次全", "extent");
-            else if (ext.Equals("Local", StringComparison.OrdinalIgnoreCase)) AddToken("局部", "extent");
+            AddExtentAliases(fact.Extent, "extent");
         }
-        else if (!string.IsNullOrWhiteSpace(fact.Action.Normalized))
+        if (!string.IsNullOrWhiteSpace(fact.SourceTitleText))
+        {
+            // 已通过原文反查的手术标题若包含范围词（如 "次全"、"大部"、"部分"），同步桥接通用范围同义词
+            AddExtentAliases(fact.SourceTitleText, "title");
+        }
+        if (string.IsNullOrWhiteSpace(fact.Extent) && !string.IsNullOrWhiteSpace(fact.Action.Normalized))
         {
             // 若模型把范围前缀（如 Partial/Subtotal）写入 actionNormalized 而漏填 extent，仅当已验证原文 quote 中字面存在对应范围词时补全，绝不放行幻觉
             var actNorm = fact.Action.Normalized.Trim();
@@ -811,10 +1095,10 @@ public sealed class Cm3IndexTreeTraverser
 
             if (actNorm.Contains("Partial", StringComparison.OrdinalIgnoreCase) &&
                 verifiedQuotes.Any(q => q.Contains("部分", StringComparison.Ordinal)))
-                AddToken("部分", "action");
+                AddExtentAliases("部分", "action");
             else if (actNorm.Contains("Subtotal", StringComparison.OrdinalIgnoreCase) &&
                      verifiedQuotes.Any(q => q.Contains("次全", StringComparison.Ordinal)))
-                AddToken("次全", "action");
+                AddExtentAliases("次全", "action");
         }
 
         if (!string.IsNullOrWhiteSpace(fact.Approach))
@@ -843,11 +1127,39 @@ public sealed class Cm3IndexTreeTraverser
         }
 
         // 通用解剖同域词桥接（如 “腹腔” ↔ CM3 索引标准解剖修饰词 “腹膜的/腹膜”）
-        var anatomyCombined = $"{fact.Target?.Raw} {fact.AnatomicalSite} {fact.Subsite}";
+        var anatomyCombined = $"{fact.Target?.Raw} {fact.AnatomicalSite} {fact.Subsite} {fact.SourceTitleText}";
         if (anatomyCombined.Contains("腹腔", StringComparison.Ordinal))
         {
             AddToken("腹膜", "anatomicalSite", isAlias: true);
             AddToken("腹膜的", "anatomicalSite", isAlias: true);
+        }
+
+        // 数据驱动版本化只读词证库（V1.0 §6.1）：解剖上位词证与器械同义词证（仅标注 ApprovedAlias，绝不直接出码）
+        if (aliasStore is { IsActive: true })
+        {
+            foreach (var entry in aliasStore.Entries)
+            {
+                if (string.Equals(entry.RuleKind, "AnatomyParentAlias", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.IsNullOrWhiteSpace(entry.Alias) &&
+                        anatomyCombined.Contains(entry.Alias, StringComparison.Ordinal))
+                    {
+                        AddToken(entry.Canonical, "anatomicalSite", isAlias: true);
+                        if (!string.IsNullOrWhiteSpace(entry.English))
+                            AddToken(entry.English, "anatomicalSite", isAlias: true);
+                    }
+                }
+                else if (string.Equals(entry.RuleKind, "DeviceAlias", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.IsNullOrWhiteSpace(entry.Alias) &&
+                        fact.DeviceOrMaterial.Any(d => d.Contains(entry.Alias, StringComparison.Ordinal)))
+                    {
+                        AddToken(entry.Canonical, "deviceOrMaterial", isAlias: true);
+                        if (!string.IsNullOrWhiteSpace(entry.English))
+                            AddToken(entry.English, "deviceOrMaterial", isAlias: true);
+                    }
+                }
+            }
         }
 
         return new FactAttributeProfile(
